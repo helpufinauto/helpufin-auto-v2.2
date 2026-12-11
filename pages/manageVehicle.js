@@ -177,6 +177,9 @@ let manageVehicleDraftUserIdCache = "";
 let manageVehicleDraftSaveTimer = null;
 let manageVehicleDraftPendingVehicleId = "";
 let manageVehicleDraftRestoring = false;
+let manageVehicleSaveInProgress = false;
+let manageVehicleImageUploadInProgress = false;
+let manageVehicleImageOperationBoot = null;
 
 
 /* Same sanitization contract as draftStore's internal
@@ -338,7 +341,7 @@ function scheduleManageVehicleEditDraftSave(){
 /* Flush a pending debounced write immediately (pagehide / SPA nav
 click). Writes SYNCHRONOUSLY when the user id is cached so the
 value always lands before the form DOM disappears. */
-function flushManageVehicleEditDraftNow(){
+async function flushManageVehicleEditDraftNow(){
   if(!manageVehicleDraftSaveTimer){ return; }
   clearTimeout(manageVehicleDraftSaveTimer);
   manageVehicleDraftSaveTimer = null;
@@ -348,7 +351,7 @@ function flushManageVehicleEditDraftNow(){
     writeManageVehicleEditDraftNow(vehicleId);
     return;
   }
-  saveManageVehicleEditDraftNow();
+  await saveManageVehicleEditDraftNow();
 }
 
 /* Cancels any pending write first, so nothing can re-save the
@@ -454,7 +457,7 @@ async function rebuildManageVehicleDraftVariants(makeValue, modelValue){
 /* make → model → variant, rebuilding each dependent option list
 for the restored parent (exactly what the page's own change
 listeners do). */
-async function restoreManageVehicleEditDraftMakeModelVariant(fields){
+async function restoreManageVehicleEditDraftMakeModelVariant(fields, boot = manageVehicleBootSeq){
   const makeSelect = document.getElementById("vehicle_make");
   const modelSelect = document.getElementById("vehicle_model");
   const variantSelect = document.getElementById("vehicle_variant");
@@ -474,6 +477,7 @@ async function restoreManageVehicleEditDraftMakeModelVariant(fields){
   ){
     makeSelect.value = draftMake;
     await rebuildManageVehicleDraftModels(makeSelect.value);
+    if(boot !== manageVehicleBootSeq){ return; }
     modelSelect.value = "";
     variantSelect.value = "";
   }
@@ -488,6 +492,7 @@ async function restoreManageVehicleEditDraftMakeModelVariant(fields){
       makeSelect.value,
       modelSelect.value
     );
+    if(boot !== manageVehicleBootSeq){ return; }
     variantSelect.value = "";
   }
 
@@ -502,7 +507,7 @@ async function restoreManageVehicleEditDraftMakeModelVariant(fields){
 /* province → city, rebuilding the city option list for the
 restored province (the same catalogue call the existing province
 change listener uses). */
-async function restoreManageVehicleEditDraftProvinceCity(fields){
+async function restoreManageVehicleEditDraftProvinceCity(fields, boot = manageVehicleBootSeq){
   const provinceSelect = document.getElementById("vehicle_province");
   const citySelect = document.getElementById("vehicle_city");
   if(!provinceSelect || !citySelect){ return; }
@@ -521,6 +526,7 @@ async function restoreManageVehicleEditDraftProvinceCity(fields){
   ){
     provinceSelect.value = draftProvince;
     const cities = await getCities(provinceSelect.value);
+    if(boot !== manageVehicleBootSeq){ return; }
     citySelect.innerHTML =
     `
     <option value="">
@@ -568,13 +574,14 @@ function applyManageVehicleEditDraftFeatures(features){
 /* Applies the temporary edit draft to the FULLY INITIALIZED
 workspace (called after every option list exists), so cascading
 selects restore in dependency order. */
-async function restoreManageVehicleEditDraft(){
+async function restoreManageVehicleEditDraft(boot = manageVehicleBootSeq){
   if(manageVehicleDraftRestoring){ return; }
   const vehicleId = manageVehicleDraftVehicleId;
   if(!vehicleId){ return; }
 
   const userId = await resolveManageVehicleDraftUserId();
   if(!userId){ return; }
+  if(boot !== manageVehicleBootSeq){ return; }
 
   /* The route may have moved on while resolving the user, or the
   workspace may have been replaced by another vehicle. */
@@ -652,8 +659,10 @@ async function restoreManageVehicleEditDraft(){
     );
 
     /* 5. Catalogue cascades. */
-    await restoreManageVehicleEditDraftMakeModelVariant(fields);
-    await restoreManageVehicleEditDraftProvinceCity(fields);
+    await restoreManageVehicleEditDraftMakeModelVariant(fields, boot);
+    if(boot !== manageVehicleBootSeq){ return; }
+    await restoreManageVehicleEditDraftProvinceCity(fields, boot);
+    if(boot !== manageVehicleBootSeq){ return; }
 
     /* 6. Feature checkboxes. */
     applyManageVehicleEditDraftFeatures(draft.features);
@@ -666,6 +675,73 @@ async function restoreManageVehicleEditDraft(){
 
     manageVehicleDraftRestoring = false;
 
+  }
+
+}
+
+/* Rebuild the Manage Vehicle workspace after an inventory action
+   while retaining the user's separate unsaved edit draft. */
+async function refreshManageVehicleWorkspace(vehicle, {
+  includeActivity = false,
+  includePromotion = false,
+  restoreDraft = true
+} = {}){
+
+  const boot = manageVehicleImageOperationBoot ?? manageVehicleBootSeq;
+  const vehicleId = manageVehicleDraftVehicleId;
+  const root = document.getElementById("manageVehicleRoot");
+  if(boot !== manageVehicleBootSeq || !root || !vehicleId || vehicle?.id !== vehicleId){
+    return false;
+  }
+
+  root.inert = true;
+  root.setAttribute("aria-busy", "true");
+
+  try{
+    await flushManageVehicleEditDraftNow();
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+
+    renderOverview(vehicle);
+    renderImageManager(vehicle);
+    renderVehicleDetails(vehicle);
+    renderVehicleLocation(vehicle);
+    renderVehicleClassification(vehicle);
+    renderVehicleHistory(vehicle);
+    renderVehicleDescription(vehicle);
+    renderVehicleSpecifications(vehicle);
+    renderVehicleFeatures(vehicle);
+
+    await initialiseManageVehicleSelectors(vehicle);
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+
+    await renderPerformance(vehicle);
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+    await renderEnquiries(vehicle);
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+    await renderFinanceApplications(vehicle);
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+    await renderVehicleNotes(vehicle);
+    if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+
+    if(includeActivity){
+      await renderActivityTimeline(vehicle);
+      if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return false;
+    }
+    if(includePromotion){
+      renderPromotionControls(vehicle);
+      renderDangerZone(vehicle);
+    }
+
+    renderBottomActionBar(vehicle);
+    if(restoreDraft){
+      await restoreManageVehicleEditDraft(boot);
+    }
+    return boot === manageVehicleBootSeq && document.body.contains(root);
+  }finally{
+    if(document.body.contains(root)){
+      root.inert = false;
+      root.removeAttribute("aria-busy");
+    }
   }
 
 }
@@ -743,6 +819,15 @@ document.addEventListener(
 
   },
   true
+);
+
+/* Browser back/forward replaces the SPA route without a click. Flush
+   the current edit draft before the route's next-frame render. */
+window.addEventListener(
+  "popstate",
+  ()=>{
+    flushManageVehicleEditDraftNow();
+  }
 );
 
 
@@ -875,7 +960,7 @@ full load (which ends with the draft restore) runs only for
 the LATEST mount. */
 if(manageVehicleBoot !== manageVehicleBootSeq){ return; }
 
-loadVehicleWorkspace(vehicleId)
+loadVehicleWorkspace(vehicleId, manageVehicleBoot)
 .catch((loadError)=>{
 console.warn("Manage Vehicle init failed", loadError);
 })
@@ -924,7 +1009,7 @@ Loading Vehicle...
 
 }
 
-async function loadVehicleWorkspace(id){
+async function loadVehicleWorkspace(id, boot = manageVehicleBootSeq){
 
 const root =
 document.getElementById(
@@ -933,6 +1018,10 @@ document.getElementById(
 
 const user =
 await getAuthUser();
+
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)){
+  return;
+}
 
 if(!user){
 
@@ -961,6 +1050,10 @@ await supabase
 .eq("id",id)
 .eq("seller_id",user.id)
 .single();
+
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)){
+  return;
+}
 
 if(error || !vehicle){
 
@@ -1004,10 +1097,16 @@ await initialiseManageVehicleSelectors(
 vehicle
 );
 
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return;
+
 await renderPerformance(vehicle);
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return;
 await renderEnquiries(vehicle);
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return;
 await renderFinanceApplications(vehicle);
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return;
 await renderVehicleNotes(vehicle);
+if(boot !== manageVehicleBootSeq || !document.body.contains(root)) return;
 
 renderBottomActionBar(vehicle);
 
@@ -1017,7 +1116,7 @@ checkboxes, notes) and every cascade option list exists, so the
 temporary edit draft can be re-applied over the published values.
 Nothing is written to Supabase here: the published row is only
 changed by the existing Save Changes action. */
-await restoreManageVehicleEditDraft();
+await restoreManageVehicleEditDraft(boot);
 
 }
 
@@ -2195,7 +2294,7 @@ Previous Owners
 <input
 id="vehicle_owners"
 type="number"
-value="${vehicle.owners || ""}"
+value="${vehicle.owners ?? ""}"
 class="
 rounded-xl
 border
@@ -5962,6 +6061,7 @@ Discard Unsaved Changes
 </button>
 
 <button
+id="saveVehicleChangesBtn"
 onclick="saveVehicleChanges()"
 class="
 px-8
@@ -6022,7 +6122,7 @@ mountManageVehicleLoadingOverlay();
 
 try{
 
-await loadVehicleWorkspace(vehicleId);
+  await loadVehicleWorkspace(vehicleId, boot);
 
 }catch(e){
 
@@ -6095,6 +6195,25 @@ return Number.isFinite(value) && value >= 0 ? value : null;
 window.saveVehicleChanges =
 async function(){
 
+if(manageVehicleSaveInProgress){
+  return;
+}
+manageVehicleSaveInProgress = true;
+
+const savingRoot = document.getElementById("manageVehicleRoot");
+const saveButton = document.getElementById("saveVehicleChangesBtn");
+const saveButtonLabel = saveButton?.textContent || "Save Changes";
+const workspaceBoot = manageVehicleBootSeq;
+if(savingRoot){
+  savingRoot.inert = true;
+  savingRoot.setAttribute("aria-busy", "true");
+}
+if(saveButton){
+  saveButton.textContent = "Saving...";
+}
+
+try{
+
 const params =
 new URLSearchParams(
 window.location.search
@@ -6103,6 +6222,11 @@ window.location.search
 const vehicleId =
 params.get("id");
 
+if(!vehicleId || vehicleId !== manageVehicleDraftVehicleId){
+  alert("This vehicle workspace is no longer active. Reopen it before saving.");
+  return;
+}
+
 const user =
 await getAuthUser();
 
@@ -6110,8 +6234,13 @@ if(!user){
 return;
 }
 
+if(workspaceBoot !== manageVehicleBootSeq || !document.body.contains(savingRoot)){
+  return;
+}
+
 const {
-data:existingVehicle
+data:existingVehicle,
+error:existingVehicleError
 }
 =
 await supabase
@@ -6130,7 +6259,16 @@ reduction_count,
 last_reduction_date
 `)
 .eq("id",vehicleId)
+.eq("seller_id",user.id)
 .single();
+
+if(existingVehicleError){
+  throw existingVehicleError;
+}
+
+if(workspaceBoot !== manageVehicleBootSeq || !document.body.contains(savingRoot)){
+  return;
+}
 
 const currentPrice =
 Number(
@@ -6153,6 +6291,10 @@ newPrice < currentPrice;
 const originalPrice =
 existingVehicle?.original_price ??
 currentPrice;
+
+const ownersInput = String(document.getElementById("vehicle_owners")?.value ?? "").trim();
+const parsedOwners = ownersInput === "" ? NaN : Number(ownersInput);
+const ownersValue = Number.isInteger(parsedOwners) ? parsedOwners : null;
 
 const payload = {
 
@@ -6403,12 +6545,7 @@ document.getElementById(
 "spec_vin"
 )?.value || "",
 
-owners:
-parseInt(
-document.getElementById(
-"vehicle_owners"
-)?.value
-) || null,
+owners: ownersValue,
 
 finance_available:
 document.getElementById(
@@ -6552,7 +6689,13 @@ await supabase
 .from("vehicles")
 .update(payload)
 .eq("id",vehicleId)
-.eq("seller_id",user.id);
+.eq("seller_id",user.id)
+.select("id")
+.single();
+
+if(workspaceBoot !== manageVehicleBootSeq || !document.body.contains(savingRoot)){
+  return;
+}
 
 if(error){
 
@@ -6579,6 +6722,10 @@ await supabase
 .eq("seller_id",user.id)
 .single();
 
+if(workspaceBoot !== manageVehicleBootSeq || !document.body.contains(savingRoot)){
+  return;
+}
+
 if(refreshError){
 
 alert(refreshError.message);
@@ -6586,35 +6733,34 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle, { restoreDraft: false });
 
 alert(
 "Vehicle updated successfully"
 );
 
+}catch(saveError){
+  console.error("Vehicle update failed", saveError);
+  alert(saveError?.message || "Vehicle could not be saved. Your unsaved changes are still available.");
+}finally{
+  manageVehicleSaveInProgress = false;
+  if(savingRoot && document.body.contains(savingRoot)){
+    savingRoot.inert = false;
+    savingRoot.removeAttribute("aria-busy");
+  }
+  if(saveButton && document.body.contains(saveButton)){
+    saveButton.textContent = saveButtonLabel;
+  }
+}
+
 };
 
 window.uploadVehicleImages =
 async function(vehicleId){
+
+if(manageVehicleImageUploadInProgress){
+  return;
+}
 
 const input =
 document.getElementById(
@@ -6638,6 +6784,21 @@ input.files || []
 if(!files.length){
 return;
 }
+
+if(manageVehicleImageUploadInProgress){
+  return;
+}
+manageVehicleImageUploadInProgress = true;
+const uploadBoot = manageVehicleBootSeq;
+const uploadRoot = document.getElementById("manageVehicleRoot");
+const uploadedStoragePaths = [];
+let imageUpdateCommitted = false;
+if(uploadRoot){
+  uploadRoot.inert = true;
+  uploadRoot.setAttribute("aria-busy", "true");
+}
+
+try{
 
 const {
 data:user
@@ -6717,6 +6878,8 @@ continue;
 
 }
 
+uploadedStoragePaths.push(fileName);
+
 const {
 data:urlData
 }
@@ -6757,7 +6920,9 @@ null
 
 })
 .eq("id",vehicleId)
-.eq("seller_id",user.user.id);
+.eq("seller_id",user.user.id)
+.select("id")
+.single();
 
 if(updateError){
 
@@ -6765,6 +6930,8 @@ alert(updateError.message);
 return;
 
 }
+
+imageUpdateCommitted = true;
 
 const {
 data:updatedVehicle,
@@ -6785,26 +6952,38 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
+if(
+uploadBoot !== manageVehicleBootSeq ||
+!document.body.contains(uploadRoot) ||
+vehicleId !== manageVehicleDraftVehicleId
+){
+return;
+}
 
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
+await refreshManageVehicleWorkspace(updatedVehicle);
 
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+}catch(imageUploadError){
+  console.error("Vehicle image upload failed", imageUploadError);
+  alert(imageUploadError?.message || "Vehicle images could not be saved. Please try again.");
+}finally{
+  if(uploadedStoragePaths.length && !imageUpdateCommitted){
+    try{
+      const { error:cleanupError } = await supabase
+        .storage.from("vehicle-images").remove(uploadedStoragePaths);
+      if(cleanupError){
+        console.warn("Failed to remove unreferenced vehicle images", cleanupError);
+      }
+    }catch(cleanupError){
+      console.warn("Failed to remove unreferenced vehicle images", cleanupError);
+    }
+  }
+  manageVehicleImageUploadInProgress = false;
+  input.value = "";
+  if(uploadRoot && document.body.contains(uploadRoot)){
+    uploadRoot.inert = false;
+    uploadRoot.removeAttribute("aria-busy");
+  }
+}
 
 };
 
@@ -6868,7 +7047,9 @@ image_url:filtered[0] || null
 
 })
 .eq("id",vehicleId)
-.eq("seller_id",user.user.id);
+.eq("seller_id",user.user.id)
+.select("id")
+.single();
 
 if(updateError){
 
@@ -6896,30 +7077,10 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-await renderActivityTimeline(updatedVehicle);
-
-renderPromotionControls(updatedVehicle);
-renderDangerZone(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle, {
+  includeActivity: true,
+  includePromotion: true
+});
 
 };
 
@@ -6928,6 +7089,10 @@ async function(
 vehicleId,
 imageUrl
 ){
+
+if(manageVehicleImageUploadInProgress){
+  return;
+}
 
 const input =
 document.getElementById(
@@ -6950,6 +7115,21 @@ if(!file){
 return;
 }
 
+if(manageVehicleImageUploadInProgress){
+  return;
+}
+manageVehicleImageUploadInProgress = true;
+const replaceBoot = manageVehicleBootSeq;
+const replaceRoot = document.getElementById("manageVehicleRoot");
+let uploadedStoragePath = "";
+let imageUpdateCommitted = false;
+if(replaceRoot){
+  replaceRoot.inert = true;
+  replaceRoot.setAttribute("aria-busy", "true");
+}
+
+try{
+
 /* PHASE 1 — strict validation before upload.
    Only real JPG/PNG/WEBP images; ZIPs (even
    renamed ones) and documents are rejected. */
@@ -6960,8 +7140,6 @@ await validateImageFile(file);
 if(!validation.ok){
 
 alert(validation.error);
-
-input.value = "";
 
 return;
 
@@ -7015,6 +7193,8 @@ return;
 
 }
 
+uploadedStoragePath = fileName;
+
 const {
 data:urlData
 }
@@ -7052,7 +7232,9 @@ image_url:coverImage
 
 })
 .eq("id",vehicleId)
-.eq("seller_id",user.user.id);
+.eq("seller_id",user.user.id)
+.select("id")
+.single();
 
 if(updateError){
 
@@ -7060,6 +7242,8 @@ alert(updateError.message);
 return;
 
 }
+
+imageUpdateCommitted = true;
 
 const {
 data:updatedVehicle
@@ -7072,30 +7256,41 @@ await supabase
 .eq("seller_id",user.user.id)
 .single();
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
+if(
+replaceBoot !== manageVehicleBootSeq ||
+!document.body.contains(replaceRoot) ||
+vehicleId !== manageVehicleDraftVehicleId
+){
+return;
+}
 
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
+await refreshManageVehicleWorkspace(updatedVehicle, {
+  includeActivity: true,
+  includePromotion: true
+});
 
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-await renderActivityTimeline(updatedVehicle);
-
-renderPromotionControls(updatedVehicle);
-renderDangerZone(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+}catch(replaceImageError){
+  console.error("Vehicle image replacement failed", replaceImageError);
+  alert(replaceImageError?.message || "The replacement image could not be saved. Please try again.");
+}finally{
+  if(uploadedStoragePath && !imageUpdateCommitted){
+    try{
+      const { error:cleanupError } = await supabase
+        .storage.from("vehicle-images").remove([uploadedStoragePath]);
+      if(cleanupError){
+        console.warn("Failed to remove unreferenced replacement image", cleanupError);
+      }
+    }catch(cleanupError){
+      console.warn("Failed to remove unreferenced replacement image", cleanupError);
+    }
+  }
+  manageVehicleImageUploadInProgress = false;
+  input.value = "";
+  if(replaceRoot && document.body.contains(replaceRoot)){
+    replaceRoot.inert = false;
+    replaceRoot.removeAttribute("aria-busy");
+  }
+}
 
 };
 
@@ -7195,30 +7390,10 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-await renderActivityTimeline(updatedVehicle);
-
-renderPromotionControls(updatedVehicle);
-renderDangerZone(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle, {
+  includeActivity: true,
+  includePromotion: true
+});
 
 };
 
@@ -7502,26 +7677,7 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle);
 
 };
 
@@ -7624,30 +7780,10 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-await renderActivityTimeline(updatedVehicle);
-
-renderPromotionControls(updatedVehicle);
-renderDangerZone(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle, {
+  includeActivity: true,
+  includePromotion: true
+});
 
 };
 
@@ -7750,32 +7886,35 @@ return;
 
 }
 
-renderOverview(updatedVehicle);
-renderImageManager(updatedVehicle);
-renderVehicleDetails(updatedVehicle);
-renderVehicleLocation(updatedVehicle);
-renderVehicleClassification(updatedVehicle);
-renderVehicleHistory(updatedVehicle);
-renderVehicleDescription(updatedVehicle);
-renderVehicleSpecifications(updatedVehicle);
-renderVehicleFeatures(updatedVehicle);
-
-await initialiseManageVehicleSelectors(
-updatedVehicle
-);
-
-await renderPerformance(updatedVehicle);
-await renderEnquiries(updatedVehicle);
-await renderFinanceApplications(updatedVehicle);
-await renderVehicleNotes(updatedVehicle);
-await renderActivityTimeline(updatedVehicle);
-
-renderPromotionControls(updatedVehicle);
-renderDangerZone(updatedVehicle);
-
-renderBottomActionBar(updatedVehicle);
+await refreshManageVehicleWorkspace(updatedVehicle, {
+  includeActivity: true,
+  includePromotion: true
+});
 
 };
+
+/* Serialize the remaining read/modify/write image actions against
+   uploads and each other so two stale image arrays cannot race. */
+for(const actionName of [
+  "setCoverImage",
+  "deleteVehicleImage",
+  "moveVehicleImageLeft",
+  "moveVehicleImageRight"
+]){
+  const action = window[actionName];
+  if(typeof action !== "function"){ continue; }
+  window[actionName] = async (...args)=>{
+    if(manageVehicleImageUploadInProgress){ return; }
+    manageVehicleImageUploadInProgress = true;
+    manageVehicleImageOperationBoot = manageVehicleBootSeq;
+    try{
+      return await action(...args);
+    }finally{
+      manageVehicleImageOperationBoot = null;
+      manageVehicleImageUploadInProgress = false;
+    }
+  };
+}
 
 window.deleteVehicle =
 async function(){

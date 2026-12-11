@@ -63,12 +63,28 @@ let selectedFeatures = [];
 let activeFeatureCategory = "";
 
 let publishInProgress = false;
+let activePublishSnapshot = null;
+let uploadFormGeneration = 0;
 
 let cachedDraftUserId = null;
 
 let uploadDraftSaveTimer = null;
 
 let uploadDraftRestoring = false;
+
+/* This is a module-lifetime listener. Binding it from initForm()
+   retained a closure for every previous Upload Vehicle mount. */
+document.addEventListener("click", event=>{
+  const search = document.getElementById("vehicleSearch");
+  const results = document.getElementById("vehicleSearchResults");
+  if(
+    search &&
+    !search.contains(event.target) &&
+    !results?.contains(event.target)
+  ){
+    results?.classList.add("hidden");
+  }
+});
 
 /* =========================================================
 HUFA CATALOGUE VARIANT SELECTION (ISOLATED UI STATE)
@@ -119,6 +135,7 @@ debounces IndexedDB writes; uploadImageDraftRestoring
 suppresses saves while a restore is being applied (the
 same guard pattern as the text draft). */
 let uploadImageDraftSaveTimer = null;
+let uploadImageDraftSaveSeq = 0;
 
 let uploadImageDraftRestoring = false;
 
@@ -362,13 +379,11 @@ function isSafeUploadDraft(value){
 pagehide because it never awaits: it reads the CURRENT DOM and
 writes sessionStorage immediately. The caller must have a
 known user id (cachedDraftUserId). Returns true when written. */
-function writeUploadTextDraft(){
+function writeUploadTextDraft(draft = collectUploadDraft(), extra = {}){
 
   if(typeof cachedDraftUserId !== "string" || !cachedDraftUserId){
     return false;
   }
-
-  const draft = collectUploadDraft();
 
   /* PHASE 5 — blank-overwrite guard: if EVERY persisted field
   is empty (typically because the timer fired after SPA
@@ -403,8 +418,8 @@ function writeUploadTextDraft(){
     cachedDraftUserId,
     {
       ...draft,
-      activeFeatureCategory,
-      featureSearch: uploadDraftEl("featureSearch")?.value || ""
+      activeFeatureCategory: extra.activeFeatureCategory ?? activeFeatureCategory,
+      featureSearch: extra.featureSearch ?? uploadDraftEl("featureSearch")?.value ?? ""
     },
     /* Account/seller type metadata mirrors the visible
     seller control; no new account behaviour is invented. */
@@ -429,13 +444,19 @@ async function saveUploadTextDraftNow(){
     return;
   }
 
+  const draftSnapshot = collectUploadDraft();
+  const extraSnapshot = {
+    activeFeatureCategory,
+    featureSearch: uploadDraftEl("featureSearch")?.value || ""
+  };
+
   const userId = await resolveUploadDraftUserId();
 
-  if(!userId){
+  if(!userId || publishInProgress){
     return;
   }
 
-  writeUploadTextDraft();
+  writeUploadTextDraft(draftSnapshot, extraSnapshot);
 
 }
 
@@ -549,6 +570,27 @@ document.addEventListener(
   true
 );
 
+/* Invalidate async initialization when the active upload form is
+   leaving through an SPA navigation control. */
+document.addEventListener(
+  "click",
+  event=>{
+    if(!document.getElementById("dropZone")){ return; }
+    const target = event.target;
+    if(!(target instanceof Element)){ return; }
+    if(target.closest(
+      "a[href], a[data-link], [data-link], " +
+      "[onclick*=\"navigate(\"], [onclick*=\"loadView(\"], " +
+      "[onclick*=\"goDashboardView(\"]"
+    )){
+      uploadFormGeneration++;
+      flushUploadTextDraftNow();
+      flushUploadImageDraftNow().catch(()=>{});
+    }
+  },
+  true
+);
+
 function setUploadDraftText(id, value){
 
   if(typeof value !== "string"){
@@ -600,7 +642,7 @@ function setUploadDraftSelect(id, value){
 
 }
 
-async function restoreUploadDraft(){
+async function restoreUploadDraft(formGeneration = uploadFormGeneration){
 
   /* Edit mode never consumes the create draft. */
   if(isEdit){
@@ -608,6 +650,10 @@ async function restoreUploadDraft(){
   }
 
   const userId = await resolveUploadDraftUserId();
+
+  if(formGeneration !== uploadFormGeneration){
+    return;
+  }
 
   if(!userId){
     return;
@@ -641,6 +687,7 @@ async function restoreUploadDraft(){
     its own fillMakes() for the same live category — so one
     duplicate catalogue round-trip per init was removed here.) */
     await toggleVehicleCategory();
+    if(formGeneration !== uploadFormGeneration){ return; }
 
     /* Commercial cascade: commercialCategory rebuilds the cab
     option set (updateCabConfigurations), then cab determines
@@ -692,12 +739,14 @@ async function restoreUploadDraft(){
 
     if(draft.make){
       await fillModels();
+      if(formGeneration !== uploadFormGeneration){ return; }
     }
 
     setUploadDraftSelect("model", draft.model);
 
     if(draft.make && draft.model){
       await fillVariants();
+      if(formGeneration !== uploadFormGeneration){ return; }
     }
 
     setUploadDraftSelect("variant", draft.variant);
@@ -716,6 +765,7 @@ async function restoreUploadDraft(){
 
     if(draft.province){
       await populateCityOptions(draft.province);
+      if(formGeneration !== uploadFormGeneration){ return; }
     }
 
     setUploadDraftSelect("city", draft.city);
@@ -834,9 +884,13 @@ async function restoreUploadDraft(){
       await hufaCatalogRestoreFromDraft(draft);
     }catch(e){}
 
+    if(formGeneration !== uploadFormGeneration){ return; }
+
   }finally{
 
-    uploadDraftRestoring = false;
+    if(formGeneration === uploadFormGeneration){
+      uploadDraftRestoring = false;
+    }
 
   }
 
@@ -904,7 +958,7 @@ conditional sections/features/counter refresh correctly.
 Edit mode (?id=) never restores; failures are silent. */
 let uploadDraftRestoredThisSession = false;
 
-async function maybeRestoreUploadDraftOnce(){
+async function maybeRestoreUploadDraftOnce(formGeneration = uploadFormGeneration){
 
   if(uploadDraftRestoredThisSession){
     return;
@@ -917,11 +971,15 @@ async function maybeRestoreUploadDraftOnce(){
   }
 
   try{
-    await restoreUploadDraft();
+    await restoreUploadDraft(formGeneration);
   }catch(e){
-    bindUploadDraftListeners();
+    if(formGeneration === uploadFormGeneration){
+      bindUploadDraftListeners();
+    }
     return;
   }
+
+  if(formGeneration !== uploadFormGeneration){ return; }
 
   bindUploadDraftListeners();
 
@@ -956,6 +1014,9 @@ function scheduleUploadImageDraftSave(){
     clearTimeout(uploadImageDraftSaveTimer);
   }
 
+  const saveSeq = ++uploadImageDraftSaveSeq;
+  const filesSnapshot = [...selectedFiles];
+
   /* Debounced: rapid move/cover operations coalesce into one
   IndexedDB transaction instead of one per click. */
   uploadImageDraftSaveTimer = setTimeout(async ()=>{
@@ -965,13 +1026,13 @@ function scheduleUploadImageDraftSave(){
     const userId =
     await resolveUploadDraftUserId();
 
-    if(!userId){
+    if(!userId || publishInProgress || saveSeq !== uploadImageDraftSaveSeq){
       return;
     }
 
     await saveUploadVehicleImageDraft(
       userId,
-      [...selectedFiles]
+      filesSnapshot
     );
 
   }, 300);
@@ -984,7 +1045,7 @@ bytes) so the existing renderPreview/replace/remove/move/
 publish pipeline consumes them unchanged. Enforces the
 existing MAX_IMAGES limit, skips invalid/corrupt entries and
 fails safely (a broken record can never crash the page). */
-async function restoreUploadImageDraft(){
+async function restoreUploadImageDraft(formGeneration = uploadFormGeneration){
 
   if(isEdit){
     return;
@@ -1012,12 +1073,20 @@ async function restoreUploadImageDraft(){
     const userId =
     await resolveUploadDraftUserId();
 
+    if(formGeneration !== uploadFormGeneration){
+      return;
+    }
+
     if(!userId){
       return;
     }
 
     const images =
     await loadUploadVehicleImageDraft(userId);
+
+    if(formGeneration !== uploadFormGeneration){
+      return;
+    }
 
     if(
       !Array.isArray(images) ||
@@ -1089,6 +1158,10 @@ async function restoreUploadImageDraft(){
       return;
     }
 
+    if(formGeneration !== uploadFormGeneration){
+      return;
+    }
+
     selectedFiles = rebuilt;
 
     uploadImageDraftRestoredThisMount = true;
@@ -1106,9 +1179,10 @@ async function restoreUploadImageDraft(){
 
   }finally{
 
-    uploadImageDraftRestoring = false;
-
-    uploadImageDraftRestoreInFlight = false;
+    if(formGeneration === uploadFormGeneration){
+      uploadImageDraftRestoring = false;
+      uploadImageDraftRestoreInFlight = false;
+    }
 
   }
 
@@ -1118,14 +1192,18 @@ async function restoreUploadImageDraft(){
 Upload Vehicle image draft. Used after successful publish
 (alongside the Phase 2 text-draft clear; failures return
 before it, so failed publishes keep the draft). */
-function clearUploadImageDraftForCurrentUser(){
+function clearUploadImageDraftForCurrentUser(userId = ""){
 
-  resolveUploadDraftUserId()
-    .then((draftUserId)=>{
-      if(draftUserId){
-        clearUploadVehicleImageDraft(draftUserId);
-      }
-    })
+  uploadImageDraftSaveSeq++;
+  if(uploadImageDraftSaveTimer){
+    clearTimeout(uploadImageDraftSaveTimer);
+    uploadImageDraftSaveTimer = null;
+  }
+  const userIdPromise = userId
+    ? Promise.resolve(userId)
+    : resolveUploadDraftUserId();
+  return userIdPromise
+    .then(draftUserId=>draftUserId ? clearUploadVehicleImageDraft(draftUserId) : null)
     .catch(()=>{});
 
 }
@@ -1147,6 +1225,10 @@ when THIS mount actually restored images first (i.e. the user
 then removed them all — a real, intended empty list). */
 async function flushUploadImageDraftNow(){
 
+  if(publishInProgress){
+    return;
+  }
+
   if(isEdit){
     return;
   }
@@ -1167,16 +1249,20 @@ async function flushUploadImageDraftNow(){
     uploadImageDraftSaveTimer = null;
   }
 
+  const saveSeq = ++uploadImageDraftSaveSeq;
+
+  const filesSnapshot = [...selectedFiles];
+
   const userId =
   await resolveUploadDraftUserId();
 
-  if(!userId){
+  if(!userId || publishInProgress || saveSeq !== uploadImageDraftSaveSeq){
     return;
   }
 
   await saveUploadVehicleImageDraft(
     userId,
-    [...selectedFiles]
+    filesSnapshot
   );
 
 }
@@ -1193,7 +1279,27 @@ window.addEventListener(
   }
 );
 
+/* Browser back/forward is an SPA transition and does not fire
+   pagehide or the navigation-click flush above. Persist the current
+   create draft before app.js replaces the route on the next frame. */
+window.addEventListener(
+  "popstate",
+  ()=>{
+    if(document.getElementById("dropZone")){
+      uploadFormGeneration++;
+    }
+    flushUploadTextDraftNow();
+    flushUploadImageDraftNow().catch(()=>{});
+  }
+);
+
 function resetUploadSession(){
+
+  /* An upload owns its in-memory files and form snapshot until it
+     commits or fails. A route remount must not clear that state. */
+  if(publishInProgress){
+    return false;
+  }
 
   /* Release any lingering submission lock so that returning to the
      page (SPA re-entry) always starts from a clean, submittable
@@ -1226,6 +1332,8 @@ function resetUploadSession(){
 
   uploadImageDraftRestoreInFlight = false;
 
+  uploadImageDraftSaveSeq++;
+
   uploadImageDraftRestoredThisMount = false;
 
   /* PHASE 5 — the text draft restore must also re-arm per
@@ -1257,6 +1365,8 @@ function resetUploadSession(){
   hufaCatalogFormWrites.clear();
   hufaYearMode = "manual";
   hufaCatalogManualOverride = false;
+
+  return true;
 
 }
 
@@ -1516,7 +1626,12 @@ window.confirmClearUploadDraft = async function(){
 
 export function UploadVehiclePage(){
 
+  if(publishInProgress){
+    return renderPage(isEdit ? "Edit Vehicle" : "Add Vehicle");
+  }
+
   /* Show the loading state FIRST, before any page work. */
+  const formGeneration = ++uploadFormGeneration;
   const boot = mountUploadLoadingOverlay();
 
   resetUploadSession();
@@ -1527,8 +1642,12 @@ export function UploadVehiclePage(){
     one: skip stale init so the full catalogue/draft/image init
     runs only for the LATEST mount — removes duplicate init work. */
     if(boot !== uploadBootSeq){ return; }
+    if(formGeneration !== uploadFormGeneration){
+      unmountUploadLoadingOverlay();
+      return;
+    }
 
-    initForm()
+    initForm(formGeneration)
       .catch((initError)=>{
         console.warn("Upload Vehicle init failed", initError);
       })
@@ -1551,12 +1670,20 @@ export function UploadVehiclePage(){
 }
 
 export function EditVehiclePage(){
+
+  if(publishInProgress){
+    return renderPage(isEdit ? "Edit Vehicle" : "Add Vehicle");
+  }
+
   isEdit = true;
+  const formGeneration = ++uploadFormGeneration;
   const params = new URLSearchParams(window.location.search);
   editId = params.get("id");
   setTimeout(()=>{
 
-    initForm()
+    if(formGeneration !== uploadFormGeneration){ return; }
+
+    initForm(formGeneration)
       .catch((initError)=>{
         console.warn("Edit Vehicle init failed", initError);
       })
@@ -3131,7 +3258,7 @@ class="hufa-publish-note"
 
 /* ================= INIT ================= */
 
-async function initForm(){
+async function initForm(formGeneration = uploadFormGeneration){
 
 if(!isEdit){
 
@@ -3166,6 +3293,8 @@ await Promise.all([
   fillCommercialCategories()
 ]);
 
+if(formGeneration !== uploadFormGeneration){ return; }
+
 resetModels();
 
 initImageUpload();
@@ -3186,6 +3315,8 @@ hufaCatalogHiddenId("hufaCatalogYearValue");
 
 FEATURE_OPTIONS =
 await getFeatures();
+
+if(formGeneration !== uploadFormGeneration){ return; }
 
 document
 .getElementById(
@@ -3238,28 +3369,11 @@ if(vehicleSearch){
     }
   );
 
-  document.addEventListener(
-    "click",
-    e=>{
-
-      if(
-        !vehicleSearch.contains(e.target) &&
-        !vehicleSearchResults?.contains(e.target)
-      ){
-
-        vehicleSearchResults
-          ?.classList.add(
-            "hidden"
-          );
-
-      }
-
-    }
-  );
-
 }
 
 await renderFeatureChips();
+
+if(formGeneration !== uploadFormGeneration){ return; }
   document
     .getElementById("fuel")
     ?.addEventListener(
@@ -3471,6 +3585,8 @@ toggleCustomModel();
 const { data:userData } =
 await supabase.auth.getUser();
 
+if(formGeneration !== uploadFormGeneration){ return; }
+
 if(!userData.user){
 
   navigate("/login");
@@ -3509,6 +3625,8 @@ Package restrictions disabled.
 const sellerProfile =
 await getUserProfile();
 
+if(formGeneration !== uploadFormGeneration){ return; }
+
 if(
   sellerProfile?.account_type
 ){
@@ -3521,7 +3639,8 @@ if(
 }
 
 if(isEdit && editId){
-  await loadVehicle(editId);
+  await loadVehicle(editId, formGeneration);
+  if(formGeneration !== uploadFormGeneration){ return; }
 }
 
 /* PHASE 2 — create-mode draft restore. Runs once after the
@@ -3529,23 +3648,27 @@ catalogue options and profile prefill exist, so cascading
 selects (province→city, make→model→variant) restore in
 dependency order and conditional sections/features/counter
 refresh correctly. Edit mode (?id=) never restores. */
-await maybeRestoreUploadDraftOnce();
+await maybeRestoreUploadDraftOnce(formGeneration);
+if(formGeneration !== uploadFormGeneration){ return; }
 
 /* PHASE 4 — image draft restore (create mode only). Runs
 after the text draft restore, AFTER initImageUpload() has
 initialized the image state, once per mount. Create mode
 only: edit mode (?id=) never loads create-mode images. */
-await restoreUploadImageDraft();
+await restoreUploadImageDraft(formGeneration);
+if(formGeneration !== uploadFormGeneration){ return; }
 
   document.getElementById("submitBtn").onclick = submitVehicle;
 }
 
 /* ================= LOAD (EDIT MODE) ================= */
 
-async function loadVehicle(id){
+async function loadVehicle(id, formGeneration = uploadFormGeneration){
 
   const { data:userData } =
   await supabase.auth.getUser();
+
+  if(formGeneration !== uploadFormGeneration){ return; }
 
   if(!userData?.user){
     toast("Login required");
@@ -3561,6 +3684,8 @@ async function loadVehicle(id){
     .eq("id", id)
     .eq("seller_id", user.id)
     .single();
+
+  if(formGeneration !== uploadFormGeneration){ return; }
 
   if(error || !data){
     toast("Unauthorized vehicle access");
@@ -3752,6 +3877,8 @@ hufaCatalogRenderExtraSpecs(data, true);
 
   await fillModels();
 
+  if(formGeneration !== uploadFormGeneration){ return; }
+
   valSet(
     "model",
     data.model
@@ -3760,6 +3887,8 @@ hufaCatalogRenderExtraSpecs(data, true);
   toggleCustomModel();
 
   await fillVariants();
+
+  if(formGeneration !== uploadFormGeneration){ return; }
 
   valSet(
     "variant",
@@ -3788,8 +3917,34 @@ if(publishInProgress){
    and proceeds to a second INSERT. */
 publishInProgress = true;
 
+activePublishSnapshot = capturePublishSnapshot();
+const submission = activePublishSnapshot;
+const submissionIsEdit = submission.isEdit;
+const submissionEditId = submission.editId;
+const uploadedStoragePaths = [];
+let submissionCommitted = false;
+
+try{
+
   const { data:userData } = await supabase.auth.getUser();
   const user = userData.user;
+
+  if(!user){
+    throw new Error("Your session expired. Please sign in and try again.");
+  }
+
+  if(!submissionIsEdit){
+    try{
+      persistPublishSnapshotDraft(submission, user.id);
+    }catch(textDraftError){
+      console.warn("Could not checkpoint vehicle form before upload", textDraftError);
+    }
+    try{
+      await saveUploadVehicleImageDraft(user.id, submission.selectedFiles);
+    }catch(imageDraftError){
+      console.warn("Could not checkpoint selected vehicle images before upload", imageDraftError);
+    }
+  }
 
 const make =
 val("make")
@@ -4078,7 +4233,7 @@ if(
 }
 
 if(
-  document.getElementById("warrantyIncluded").checked &&
+  checked("warrantyIncluded") &&
   !val("warrantyExpiry")
 ){
   failField("warrantyExpiry", "Please enter the warranty expiry date.");
@@ -4086,7 +4241,7 @@ if(
 }
 
 if(
-  document.getElementById("servicePlanIncluded").checked &&
+  checked("servicePlanIncluded") &&
   !val("servicePlanExpiry")
 ){
   failField("servicePlanExpiry", "Please enter the service plan expiry date.");
@@ -4094,7 +4249,7 @@ if(
 }
 
 if(
-  document.getElementById("maintenancePlanIncluded").checked &&
+  checked("maintenancePlanIncluded") &&
   !val("maintenancePlanExpiry")
 ){
   failField("maintenancePlanExpiry", "Please enter the maintenance plan expiry date.");
@@ -4102,27 +4257,27 @@ if(
 }
 
 if(
-  !document.getElementById("confirmOwnership").checked
+  !checked("confirmOwnership")
 ){
   failField("confirmOwnership", "Please confirm that you are authorised to sell this vehicle.");
   return;
 }
 
 if(
-  !document.getElementById("confirmAccuracy").checked
+  !checked("confirmAccuracy")
 ){
   failField("confirmAccuracy", "Please confirm that the vehicle information is accurate.");
   return;
 }
 
 if(
-  !document.getElementById("confirmImages").checked
+  !checked("confirmImages")
 ){
   failField("confirmImages", "Please confirm that the uploaded images represent this vehicle.");
   return;
 }
 
-let urls = [...existingImages];
+let urls = [...submission.existingImages];
 
 /* PHASE 7A — image-count validation runs BEFORE the upload
    overlay appears so a failed validation never flashes the
@@ -4130,7 +4285,7 @@ let urls = [...existingImages];
 
 if(
   !urls.length &&
-  !selectedFiles.length
+  !submission.selectedFiles.length
 ){
 
   failField("dropZone", "Please upload at least one vehicle image");
@@ -4140,7 +4295,7 @@ if(
 }
 
 if(
-  selectedFiles.length +
+  submission.selectedFiles.length +
   urls.length >
   MAX_IMAGES
 ){
@@ -4155,7 +4310,7 @@ if(
 LAUNCH PROMOTION — ACTIVE LISTING LIMIT
 ===================================== */
 if(
-  !isEdit
+  !submissionIsEdit
 ){
 
   /* Only a brand-new upload (not an edit) consumes an active
@@ -4226,7 +4381,7 @@ window.scrollTo({
 });
 
 showPublishOverlay(
-  isEdit
+  submissionIsEdit
     ? "Updating Your Vehicle"
     : "Adding Your Vehicle",
   "Preparing vehicle details"
@@ -4258,7 +4413,7 @@ updatePublishStatus(
   "Uploading vehicle images"
 );
 
-  for(let f of selectedFiles){
+  for(let f of submission.selectedFiles){
 
     /* PHASE 1 — final guard before Supabase
        Storage: reject ZIPs and non-image files. */
@@ -4330,6 +4485,8 @@ if(uploadError){
 
 }
 
+uploadedStoragePaths.push(name);
+
     const { data } = supabase.storage
       .from("vehicle-images")
       .getPublicUrl(name);
@@ -4386,6 +4543,10 @@ updatePublishStatus(
   3,
   "Saving vehicle information..."
 );
+
+const ownersInput = val("owners").trim();
+const parsedOwners = ownersInput === "" ? NaN : Number(ownersInput);
+const ownersValue = Number.isInteger(parsedOwners) ? parsedOwners : null;
 
 const payload = {
 
@@ -4446,12 +4607,11 @@ condition: val("condition"),
     seats:
       parseInt(val("seats")) || null,
 
-    owners:
-      parseInt(val("owners")) || null,
+    owners: ownersValue,
 
 features:
   [...new Set(
-    selectedFeatures
+    submission.selectedFeatures
   )],
 
 description:
@@ -4463,19 +4623,19 @@ description:
     
 
     service_history:
-      document.getElementById("serviceHistory").checked,
+      checked("serviceHistory"),
 
    ownership_verified:
-  document.getElementById("ownershipVerified").checked,
+  checked("ownershipVerified"),
 
 accident_free:
-  document.getElementById("accidentFree").checked,
+  checked("accidentFree"),
 
 roadworthy_certificate:
-  document.getElementById("roadworthyCertificate").checked,
+  checked("roadworthyCertificate"),
 
 certified_pre_owned:
-  document.getElementById("certifiedPreOwned").checked,
+  checked("certifiedPreOwned"),
 
 verified_dealer: false,
 
@@ -4504,26 +4664,26 @@ towing_capacity_kg:
     val("towingCapacityKg")
   ) || null,
     warranty_included:
-      document.getElementById("warrantyIncluded").checked,
+      checked("warrantyIncluded"),
 
     warranty_expiry_date:
-      document.getElementById("warrantyIncluded").checked
+      checked("warrantyIncluded")
         ? val("warrantyExpiry") || null
         : null,
 
     service_plan_included:
-      document.getElementById("servicePlanIncluded").checked,
+      checked("servicePlanIncluded"),
 
     service_plan_expiry_date:
-      document.getElementById("servicePlanIncluded").checked
+      checked("servicePlanIncluded")
         ? val("servicePlanExpiry") || null
         : null,
 
     maintenance_plan_included:
-      document.getElementById("maintenancePlanIncluded").checked,
+      checked("maintenancePlanIncluded"),
 
     maintenance_plan_expiry_date:
-      document.getElementById("maintenancePlanIncluded").checked
+      checked("maintenancePlanIncluded")
         ? val("maintenancePlanExpiry") || null
         : null,
 
@@ -4537,13 +4697,13 @@ towing_capacity_kg:
     balloon_payment: null,
 
     finance_available:
-      document.getElementById("financeAvailable").checked,
+      checked("financeAvailable"),
 
     vat_included:
-      document.getElementById("vatIncluded").checked,
+      checked("vatIncluded"),
 
     price_negotiable:
-      document.getElementById("priceNegotiable").checked,
+      checked("priceNegotiable"),
 
     is_featured: false,
 
@@ -4590,10 +4750,10 @@ engine_capacity_cc:
     power_kw: hufaCatalogExtraNumber("kw"),
     torque_nm: hufaCatalogExtraNumber("torque_nm"),
     cylinders: hufaCatalogExtraNumber("cylinders"),
-    turbocharged: Boolean(document.getElementById("hufaSpec_turbocharged")?.checked),
+  turbocharged: checked("hufaSpec_turbocharged"),
     fuel_consumption_l100: hufaCatalogExtraNumber("fuel_consumption_l100"),
     co2_emissions_gkm: hufaCatalogExtraNumber("co2_emissions_gkm"),
-    fast_charge: Boolean(document.getElementById("hufaSpec_fast_charging")?.checked),
+  fast_charge: checked("hufaSpec_fast_charging"),
 
     battery_capacity_kwh:
       parseFloat(
@@ -4614,25 +4774,33 @@ engine_capacity_cc:
       user.id
 
 };
-  let error;
+let saveResult;
 
 updatePublishStatus(
   4,
-  isEdit
+  submissionIsEdit
     ? "Updating your listing..."
     : "Publishing your vehicle..."
 );
 
-if(isEdit){
-  ({ error } = await supabase
+if(submissionIsEdit){
+  saveResult = await supabase
     .from("vehicles")
     .update(payload)
-    .eq("id", editId));
+    .eq("id", submissionEditId)
+    .eq("seller_id", user.id)
+    .select("id")
+    .single();
 } else {
-  ({ error } = await supabase
+  saveResult = await supabase
     .from("vehicles")
-    .insert(payload));
+    .insert(payload)
+    .select("id")
+    .single();
 }
+
+const { data:savedVehicle, error } = saveResult;
+const savedVehicleId = savedVehicle?.id || null;
 
 if(error){
 
@@ -4656,41 +4824,22 @@ if(error){
 
 }
 
-if(
-  catalogRequestNeeded &&
-  !isEdit
-){
+submissionCommitted = true;
 
-  const {
-    data: createdVehicle
-  } =
-  await supabase
-    .from("vehicles")
-    .select("id")
-    .eq(
-      "seller_id",
-      user.id
-    )
-    .order(
-      "created_at",
-      {
-        ascending:false
-      }
-    )
-    .limit(1)
-    .single();
+if(catalogRequestNeeded && !submissionIsEdit){
 
-  await supabase
-    .from(
-      "vehicle_catalog_requests"
-    )
-    .insert({
+  try{
+
+  if(savedVehicleId){
+    await supabase
+      .from("vehicle_catalog_requests")
+      .insert({
 
       user_id:
         user.id,
 
       vehicle_id:
-        createdVehicle?.id || null,
+        savedVehicleId,
 
       make,
 
@@ -4707,7 +4856,12 @@ request_type:
       status:
         "pending"
 
-    });
+      });
+  }
+
+  }catch(catalogRequestError){
+    console.warn("Vehicle saved, but catalogue request creation failed", catalogRequestError);
+  }
 
 }
 
@@ -4718,42 +4872,35 @@ updatePublishStatus(
 
 showPublishSuccess(
 
-  isEdit
+  submissionIsEdit
     ? "Your vehicle has been updated in your inventory."
     : "Your vehicle has been added to your inventory."
 
 );
 
-setTimeout(()=>{
-
-  publishInProgress = false;
-
-  hidePublishOverlay();
-
-  toast(
-    isEdit
-      ? "Vehicle updated"
-      : "Vehicle uploaded"
-  );
+setTimeout(async ()=>{
 
   /* PHASE 2 — clear ONLY the current user's Upload Vehicle
   create draft after a successful publish. Edit mode never
   uses the create draft; failures return before this point
   so the draft is retained for retry. */
-  if(!isEdit){
-    resolveUploadDraftUserId().then((draftUserId)=>{
-      if(draftUserId){
-        clearUploadDraftRecord(UPLOAD_DRAFT_WORKFLOW, draftUserId);
-      }
-    }).catch(()=>{});
+  if(!submissionIsEdit){
+    const draftUserId = await resolveUploadDraftUserId();
+    if(draftUserId){
+      clearUploadDraftRecord(UPLOAD_DRAFT_WORKFLOW, draftUserId);
+    }
   }
+
 
   /* PHASE 4 — clear ONLY the current user's Upload Vehicle
   IMAGE draft on the same successful-publish lifecycle
   (validation/upload/network failures all return earlier and
   keep the image draft for retry). */
-  if(!isEdit){
-    clearUploadImageDraftForCurrentUser();
+  if(!submissionIsEdit){
+    const draftUserId = await resolveUploadDraftUserId();
+    if(draftUserId){
+      await clearUploadImageDraftForCurrentUser(draftUserId);
+    }
   }
 
   /* PHASE 3 — post-upload destination is DASHBOARD → INVENTORY.
@@ -4766,9 +4913,54 @@ setTimeout(()=>{
     sessionStorage.setItem("dashboardView", "inventory");
   }catch(err){}
 
+  publishInProgress = false;
+  activePublishSnapshot = null;
+  hidePublishOverlay();
+  toast(
+    submissionIsEdit
+      ? "Vehicle updated"
+      : "Vehicle uploaded"
+  );
   navigate("/dashboard/dealer");
 
 },1800);
+
+}catch(submissionError){
+
+  console.error("VEHICLE SUBMISSION FAILED:", submissionError);
+
+  if(!submissionCommitted){
+    showPublishFailure(
+      submissionError?.message || "The vehicle could not be saved. Your form and images are still available to retry."
+    );
+    setTimeout(()=>{
+      hidePublishOverlay();
+      toast("Vehicle could not be uploaded. Please try again.");
+    },2500);
+  }
+
+}finally{
+
+  if(!submissionCommitted){
+    if(uploadedStoragePaths.length){
+      try{
+        const { error:cleanupError } = await supabase
+          .storage
+          .from("vehicle-images")
+          .remove(uploadedStoragePaths);
+        if(cleanupError){
+          console.warn("Failed to remove unreferenced vehicle images", cleanupError);
+        }
+      }catch(cleanupError){
+        console.warn("Failed to remove unreferenced vehicle images", cleanupError);
+      }
+    }
+    publishInProgress = false;
+    activePublishSnapshot = null;
+    setSubmitDisabled(false);
+  }
+
+}
 }
 
 /* ================= IMAGES ================= */
@@ -6795,6 +6987,12 @@ function hufaCatalogHasValue(value){
 }
 
 function hufaCatalogExtraNumber(id){
+  const snapshotField = activePublishSnapshot?.fields?.[`hufaSpec_${id}`];
+  if(publishInProgress && snapshotField){
+    if(snapshotField.value === ""){ return null; }
+    const snapshotValue = Number(snapshotField.value);
+    return Number.isFinite(snapshotValue) && snapshotValue >= 0 ? snapshotValue : null;
+  }
   const field = document.getElementById(`hufaSpec_${id}`);
   if(!field || field.value === "") return null;
   const value = Number(field.value);
@@ -10249,7 +10447,65 @@ overlay.classList.add("hidden");
 }
 
 function val(id){
+  const snapshotField = activePublishSnapshot?.fields?.[id];
+  if(publishInProgress && snapshotField){
+    return snapshotField.value || "";
+  }
   return document.getElementById(id)?.value || "";
+}
+
+function checked(id){
+  const snapshotField = activePublishSnapshot?.fields?.[id];
+  if(publishInProgress && snapshotField){
+    return snapshotField.checked === true;
+  }
+  return document.getElementById(id)?.checked === true;
+}
+
+function capturePublishSnapshot(){
+  const fields = Object.create(null);
+  document.querySelectorAll("input[id], select[id], textarea[id]").forEach(el=>{
+    fields[el.id] = {
+      value: typeof el.value === "string" ? el.value : "",
+      checked: el.checked === true
+    };
+  });
+  return {
+    fields,
+    selectedFiles: [...selectedFiles],
+    existingImages: [...existingImages],
+    selectedFeatures: [...selectedFeatures],
+    activeFeatureCategory,
+    featureSearch: uploadDraftEl("featureSearch")?.value || "",
+    isEdit,
+    editId
+  };
+}
+
+function persistPublishSnapshotDraft(snapshot, userId){
+  if(!snapshot || !userId || snapshot.isEdit){ return; }
+  const draft = {};
+  for(const id of UPLOAD_TEXT_DRAFT_IDS){
+    draft[id] = snapshot.fields[id]?.value || "";
+  }
+  for(const id of UPLOAD_CHECKBOX_DRAFT_IDS){
+    draft[id] = snapshot.fields[id]?.checked === true;
+  }
+  draft.selectedFeatures = [...snapshot.selectedFeatures];
+  draft.hufaCatalogBooleanSpecs = {};
+  for(const key of ["turbocharged", "fast_charging"]){
+    draft.hufaCatalogBooleanSpecs[key] = snapshot.fields[`hufaSpec_${key}`]?.checked === true;
+  }
+  saveUploadDraftRecord(
+    UPLOAD_DRAFT_WORKFLOW,
+    userId,
+    {
+      ...draft,
+      activeFeatureCategory: snapshot.activeFeatureCategory || "",
+      featureSearch: snapshot.featureSearch || ""
+    },
+    { accountType: draft.seller || "" }
+  );
 }
 
 function valSet(id, value){

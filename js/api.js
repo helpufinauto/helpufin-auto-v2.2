@@ -50,16 +50,29 @@ import { clearTradeInImageDraft } from "./tradeInImageStore.js";
    possible. Existing rows with missing fields are safely
    backfilled from user_metadata (missing-only; established
    values including an already-set province are never changed). */
-export async function getUserProfile(){
+export function getUserProfile(){
+  return getAuthUser().then(user => {
+    if(!user) return null;
+    if(cachedProfile?.id === user.id) return cachedProfile;
+    if(profilePromise && profilePromiseUserId === user.id) return profilePromise;
 
-  if(cachedProfile){
-    return cachedProfile;
-  }
+    const generation = authCacheGeneration;
+    let pending;
+    pending = loadUserProfile(user, generation).finally(() => {
+      if(profilePromise === pending){
+        profilePromise = null;
+        profilePromiseUserId = null;
+      }
+    });
+    profilePromise = pending;
+    profilePromiseUserId = user.id;
+    return pending;
+  });
+}
 
-  const user =
-  await getAuthUser();
+async function loadUserProfile(user, generation){
 
-  if(!user){
+  if(generation !== authCacheGeneration || cachedUser?.id !== user.id){
     return null;
   }
 
@@ -70,7 +83,11 @@ export async function getUserProfile(){
     .from("profiles")
     .select("*")
     .eq("id", user.id)
-    .single();
+    .maybeSingle();
+
+  if(generation !== authCacheGeneration || cachedUser?.id !== user.id){
+    return null;
+  }
 
 if(error || !data){
 
@@ -117,8 +134,11 @@ console.log(
 
   }
 
-  cachedProfile =
-  newProfile;
+  if(generation !== authCacheGeneration || cachedUser?.id !== user.id){
+    return null;
+  }
+
+  cachedProfile = newProfile;
 
   return newProfile;
 
@@ -143,6 +163,10 @@ console.log(
       .select()
       .single();
 
+    if(generation !== authCacheGeneration || cachedUser?.id !== user.id){
+      return null;
+    }
+
     if(!repairError && repairedProfile){
       cachedProfile = repairedProfile;
       return repairedProfile;
@@ -155,6 +179,10 @@ console.log(
       );
     }
 
+  }
+
+  if(generation !== authCacheGeneration || cachedUser?.id !== user.id){
+    return null;
   }
 
   cachedProfile = data;
@@ -421,6 +449,10 @@ function buildProfileBackfillPatch(profile, user){
 
 let cachedUser = null;
 let cachedProfile = null;
+let authCacheGeneration = 0;
+let authUserPromise = null;
+let profilePromise = null;
+let profilePromiseUserId = null;
 
 /* GET AUTH USER — PHASE 2 FIX: auth only. Never creates a
    profiles row (getUserProfile() is the sole creator), so no
@@ -432,23 +464,40 @@ export async function getAuthUser(){
     return cachedUser;
   }
 
-  const {
-  data:{ user }
-} = await supabase.auth.getUser();
+  if(authUserPromise){
+    return authUserPromise;
+  }
 
-cachedUser =
-user || null;
+  const generation = authCacheGeneration;
+  let pending;
+  pending = supabase.auth.getUser().then(({ data })=>{
+    const user = data?.user || null;
+    if(generation === authCacheGeneration){
+      cachedUser = user;
+    }
+    return user;
+  }).finally(()=>{
+    if(authUserPromise === pending){
+      authUserPromise = null;
+    }
+  });
 
-  return cachedUser;
+  authUserPromise = pending;
+
+  return pending;
 
 }
 
 /* CLEAR AUTH CACHE */
 export function clearAuthCache(){
 
+  authCacheGeneration++;
   cachedUser = null;
   cachedProfile = null;
   cachedSubscription = null;
+  authUserPromise = null;
+  profilePromise = null;
+  profilePromiseUserId = null;
 
 }
 
@@ -591,8 +640,20 @@ console.log(
   UPDATE AUTH CACHE
   ===================================== */
 
-  cachedUser =
-  session?.user || null;
+  const nextAuthUser = session?.user || null;
+  const currentAuthUserId = cachedUser?.id || lastAuthUserId || null;
+  const nextAuthUserId = nextAuthUser?.id || null;
+  const authIdentityChanged = currentAuthUserId !== nextAuthUserId;
+  if(event === "SIGNED_OUT" || authIdentityChanged || event === "USER_UPDATED"){
+    authCacheGeneration++;
+    cachedProfile = null;
+    cachedSubscription = null;
+    authUserPromise = null;
+    profilePromise = null;
+    profilePromiseUserId = null;
+  }
+
+  cachedUser = nextAuthUser;
 
 if(!session?.user){
     cachedProfile = null;
@@ -684,7 +745,13 @@ console.log(
   window.dispatchEvent(
     new CustomEvent(
       "authChanged",
-      { detail: { event, authenticated: Boolean(session?.user) } }
+      { detail: {
+        event,
+        authenticated: Boolean(session?.user),
+        userId: nextAuthUserId,
+        previousUserId: currentAuthUserId,
+        identityChanged: authIdentityChanged
+      } }
     )
   );
 
@@ -927,6 +994,192 @@ export function describeAuthError(error, context){
 🔥 VEHICLE INTEREST + LEAD SYSTEM
 ========================================= */
 
+const uncertainVehicleInterestEnquiries = new Set();
+
+function vehicleInterestRecoveryKey(buyerId, vehicleId, sellerId){
+  return `${String(buyerId)}:${String(vehicleId)}:${String(sellerId)}`;
+}
+
+function isVehicleBuyerUniqueConflict(error){
+  if(String(error?.code || "") !== "23505") return false;
+  return [error?.constraint, error?.details, error?.message]
+    .filter(Boolean)
+    .some((value) => /\bvehicle_interest_vehicle_buyer_uidx\b/.test(String(value)));
+}
+
+function isUncertainVehicleInterestInsertError(error){
+  if(!error) return false;
+  const details = `${error.name || ""} ${error.message || ""}`.toLowerCase();
+  if(error.name === "AbortError" || Number(error.status) === 0 ||
+     /network|fetch|timeout|connection|aborted|econn|enotfound|eai_again/.test(details)){
+    return true;
+  }
+  return !error.code && !(Number(error.status) >= 400);
+}
+
+async function findVehicleInterestEnquiry({buyerId, vehicleId, sellerId}){
+  return await supabase
+    .from("enquiries")
+    .select("id")
+    .eq("user_id", buyerId)
+    .eq("vehicle_id", vehicleId)
+    .eq("seller_id", sellerId)
+    .eq("lead_source", "vehicle_interest")
+    .limit(1)
+    .maybeSingle();
+}
+
+async function ensureVehicleInterestEnquiry({
+  user,
+  sellerId,
+  vehicleId,
+  vehicleTitle,
+  buyerFirstName,
+  buyerName,
+  buyerEmail,
+  buyerPhone,
+  buyerSurname,
+  buyerMessage
+}){
+  const recoveryKey = vehicleInterestRecoveryKey(user.id, vehicleId, sellerId);
+  let existingResult;
+  try{
+    existingResult = await findVehicleInterestEnquiry({
+      buyerId:user.id,
+      vehicleId,
+      sellerId
+    });
+  }catch(lookupError){
+    console.warn("Interest enquiry lookup failed:", lookupError);
+    return { error:"ENQUIRY_LOOKUP_FAILED" };
+  }
+
+  if(existingResult.error){
+    return { error:"ENQUIRY_LOOKUP_FAILED", code:existingResult.error.code || null };
+  }
+  if(existingResult.data){
+    const wasUncertain = uncertainVehicleInterestEnquiries.has(recoveryKey);
+    uncertainVehicleInterestEnquiries.delete(recoveryKey);
+    return {
+      success:true,
+      alreadyCompleted:!wasUncertain,
+      enquiryCreated:wasUncertain,
+      enquiryId:existingResult.data.id || null
+    };
+  }
+
+  if(uncertainVehicleInterestEnquiries.has(recoveryKey)){
+    return { error:"ENQUIRY_STATUS_UNVERIFIED" };
+  }
+
+  const enquiryPayload = {
+    user_id:user.id,
+    seller_id:sellerId,
+    vehicle_id:vehicleId,
+    vehicle_title:vehicleTitle,
+    lead_source:"vehicle_interest",
+    name:buyerFirstName || buyerName || "",
+    surname:buyerSurname || "",
+    email:buyerEmail || "",
+    phone:buyerPhone || "",
+    message:(buyerMessage || "").trim() || `Interested in purchasing this ${vehicleTitle || "vehicle"}.`,
+    status:"interested"
+  };
+
+  const legacyEnquiryPayload = {
+    user_id:user.id,
+    seller_id:sellerId,
+    vehicle_id:vehicleId,
+    lead_source:"vehicle_interest",
+    name:buyerFirstName || buyerName || "",
+    email:buyerEmail || "",
+    phone:buyerPhone || "",
+    message:(buyerMessage || "").trim() || "Interested in purchasing this vehicle.",
+    status:"interested"
+  };
+
+  const verifyUncertainEnquiry = async () => {
+    uncertainVehicleInterestEnquiries.add(recoveryKey);
+    let verification;
+    try{
+      verification = await findVehicleInterestEnquiry({
+        buyerId:user.id,
+        vehicleId,
+        sellerId
+      });
+    }catch(verificationError){
+      console.warn("Interest enquiry verification failed:", verificationError);
+      return { error:"ENQUIRY_STATUS_UNVERIFIED" };
+    }
+    if(verification.error){
+      console.warn("Interest enquiry verification failed:", verification.error);
+      return { error:"ENQUIRY_STATUS_UNVERIFIED", code:verification.error.code || null };
+    }
+    if(verification.data){
+      uncertainVehicleInterestEnquiries.delete(recoveryKey);
+      return {
+        success:true,
+        alreadyCompleted:false,
+        enquiryCreated:true,
+        enquiryId:verification.data.id || null
+      };
+    }
+    return { error:"ENQUIRY_STATUS_UNVERIFIED" };
+  };
+
+  let enquiryResult;
+  try{
+    enquiryResult = await supabase
+      .from("enquiries")
+      .insert(enquiryPayload)
+      .select("id")
+      .single();
+  }catch(insertError){
+    console.warn("Interest enquiry insert outcome is uncertain:", insertError);
+    return await verifyUncertainEnquiry();
+  }
+
+  let enquiryError = enquiryResult?.error || null;
+  let enquiryId = enquiryResult?.data?.id || null;
+
+  if(enquiryError &&
+     (String(enquiryError.code) === "PGRST204" || String(enquiryError.code) === "42703")){
+    try{
+      enquiryResult = await supabase
+        .from("enquiries")
+        .insert(legacyEnquiryPayload)
+        .select("id")
+        .single();
+      enquiryError = enquiryResult?.error || null;
+      enquiryId = enquiryResult?.data?.id || null;
+    }catch(fallbackError){
+      console.warn("Interest enquiry fallback outcome is uncertain:", fallbackError);
+      return await verifyUncertainEnquiry();
+    }
+  }
+
+  if(enquiryError){
+    if(isUncertainVehicleInterestInsertError(enquiryError)){
+      console.warn("Interest enquiry insert outcome is uncertain:", enquiryError);
+      return await verifyUncertainEnquiry();
+    }
+    console.error("CRM lead (enquiries) write failed:", {
+      code:enquiryError.code,
+      message:enquiryError.message,
+      details:enquiryError.details,
+      hint:enquiryError.hint
+    });
+    return { error:"ENQUIRY_WRITE_FAILED", code:enquiryError.code || null };
+  }
+
+  if(!enquiryId){
+    return await verifyUncertainEnquiry();
+  }
+
+  uncertainVehicleInterestEnquiries.delete(recoveryKey);
+  return { success:true, alreadyCompleted:false, enquiryCreated:true, enquiryId };
+}
+
 export async function createVehicleInterest({
 
   vehicleId,
@@ -995,24 +1248,48 @@ export async function createVehicleInterest({
      inside the existing RLS policy */
   const user = sessionData.session.user;
 
+  if(!vehicleId || !sellerId){
+    return { error:"INVALID_VEHICLE_OR_SELLER" };
+  }
+
+  /* Verify the supplied seller against the actual listing before
+     writing either the interest row or its enquiry lead. */
+  const { data:verifiedVehicle, error:vehicleLookupError } =
+  await supabase
+    .from("vehicles")
+    .select("id,seller_id,make,model,year")
+    .eq("id", vehicleId)
+    .maybeSingle();
+
+  if(vehicleLookupError){
+    return { error:"VEHICLE_LOOKUP_FAILED", code:vehicleLookupError.code || null };
+  }
+  if(!verifiedVehicle){
+    return { error:"VEHICLE_NOT_FOUND" };
+  }
+  if(String(verifiedVehicle.id) !== String(vehicleId) ||
+     String(verifiedVehicle.seller_id) !== String(sellerId)){
+    return { error:"VEHICLE_SELLER_MISMATCH" };
+  }
+
   /* =====================================
   PREVENT DUPLICATES
   ===================================== */
 
-  const { data:existing } =
+  const { data:existing, error:existingError } =
   await supabase
     .from("vehicle_interest")
-    .select("id")
+    .select("id,seller_id")
     .eq("vehicle_id", vehicleId)
     .eq("buyer_id", user.id)
     .maybeSingle();
 
-  if(existing){
+  if(existingError){
+    return { error:"INTEREST_LOOKUP_FAILED", code:existingError.code || null };
+  }
 
-    return {
-      error: "ALREADY_INTERESTED"
-    };
-
+  if(existing && String(existing.seller_id) !== String(sellerId)){
+    return { error:"INTEREST_SELLER_MISMATCH" };
   }
 
   /* =====================================
@@ -1043,59 +1320,90 @@ export async function createVehicleInterest({
     basePayload.buyer_message = buyerMessage;
   }
 
-  let { error } =
-  await supabase
-    .from("vehicle_interest")
-    .insert(basePayload);
+  const lookupInterestAfterConflict = async () => {
+    let lookup;
+    try{
+      lookup = await supabase
+        .from("vehicle_interest")
+        .select("id,seller_id")
+        .eq("vehicle_id", vehicleId)
+        .eq("buyer_id", user.id)
+        .maybeSingle();
+    }catch(lookupError){
+      console.warn("Vehicle interest conflict verification failed:", lookupError);
+      return { error:"INTEREST_STATUS_UNVERIFIED" };
+    }
+    if(lookup.error){
+      console.warn("Vehicle interest conflict verification failed:", lookup.error);
+      return { error:"INTEREST_STATUS_UNVERIFIED", code:lookup.error.code || null };
+    }
+    if(!lookup.data) return { error:"INTEREST_STATUS_UNVERIFIED" };
+    if(String(lookup.data.seller_id) !== String(sellerId)){
+      return { error:"INTEREST_SELLER_MISMATCH" };
+    }
+    return { data:lookup.data };
+  };
 
-  /* Fallback: if the extended columns don't exist yet
-     (migration not applied), retry with only the original
-     columns so interest still registers.
-     PostgREST reports unknown insert payload columns as
-     PGRST204 ("Could not find the 'x' column ... schema
-     cache"); 42703 is the raw Postgres SQLSTATE. */
-  if(
-    error &&
-    (String(error.code) === "PGRST204" ||
-     String(error.code) === "42703")
-  ){
+  if(!existing){
+    let interestResult;
+    try{
+      interestResult = await supabase
+        .from("vehicle_interest")
+        .insert(basePayload);
+    }catch(insertError){
+      console.warn("Vehicle interest insert outcome is uncertain:", insertError);
+      const verified = await lookupInterestAfterConflict();
+      if(verified.error) return verified;
+    }
 
-    const { error: fallbackError } =
-    await supabase
-      .from("vehicle_interest")
-      .insert({
+    let error = interestResult?.error || null;
+    if(error && isVehicleBuyerUniqueConflict(error)){
+      const verified = await lookupInterestAfterConflict();
+      if(verified.error) return verified;
+    }else if(error &&
+      (String(error.code) === "PGRST204" || String(error.code) === "42703")){
+      try{
+        interestResult = await supabase
+          .from("vehicle_interest")
+          .insert({
+            vehicle_id:vehicleId,
+            seller_id:sellerId,
+            buyer_id:user.id,
+            buyer_name:buyerName,
+            buyer_email:buyerEmail,
+            buyer_phone:buyerPhone
+          });
+        error = interestResult?.error || null;
+      }catch(fallbackError){
+        console.warn("Vehicle interest fallback outcome is uncertain:", fallbackError);
+        const verified = await lookupInterestAfterConflict();
+        if(verified.error) return verified;
+        error = null;
+      }
+      if(error && isVehicleBuyerUniqueConflict(error)){
+        const verified = await lookupInterestAfterConflict();
+        if(verified.error) return verified;
+      }
+    }
 
-        vehicle_id: vehicleId,
-        seller_id: sellerId,
-        buyer_id: user.id,
-
-        buyer_name: buyerName,
-        buyer_email: buyerEmail,
-        buyer_phone: buyerPhone
-
-      });
-
-    error = fallbackError;
-
-  }
-
-  if(error){
+    if(error && !isVehicleBuyerUniqueConflict(error)){
 
     /* Structured console output for debugging.
        Supabase PostgREST errors contain only
        code/message/details/hint — never tokens. */
     console.error("Vehicle interest failed:", {
-      code: error.code,
-      message: error.message,
-      details: error.details,
-      hint: error.hint
+      code:error.code,
+      message:error.message,
+      details:error.details,
+      hint:error.hint
     });
 
     return {
       error: "INSERT_FAILED",
-      code: error.code || null
+      code:error.code || null
     };
 
+    }
   }
 
   /* =====================================
@@ -1110,109 +1418,28 @@ export async function createVehicleInterest({
   instead of building a parallel CRM.
   ===================================== */
 
-  const { data:veh } =
-  await supabase
-    .from("vehicles")
-    .select("make,model,year")
-    .eq("id", vehicleId)
-    .single();
-
-  const vehicleTitle =
-  veh
-  ? [veh.year, veh.make, veh.model]
+  const vehicleTitle = [verifiedVehicle.year, verifiedVehicle.make, verifiedVehicle.model]
     .filter(Boolean)
-    .join(" ")
-  : "";
+    .join(" ");
+  const enquiryState = await ensureVehicleInterestEnquiry({
+    user,
+    sellerId,
+    vehicleId,
+    vehicleTitle,
+    buyerFirstName,
+    buyerName,
+    buyerEmail,
+    buyerPhone,
+    buyerSurname,
+    buyerMessage
+  });
+  if(enquiryState.error) return enquiryState;
 
-  const enquiryPayload = {
-
-    user_id: user.id,
-    seller_id: sellerId,
-    vehicle_id: vehicleId,
-
-    vehicle_title: vehicleTitle,
-
-    lead_source: "vehicle_interest",
-
-    name: buyerFirstName || buyerName || "",
-    surname: buyerSurname || "",
-    email: buyerEmail || "",
-    phone: buyerPhone || "",
-
-    /* Default message makes the purchase intent explicit */
-    message:
-    (buyerMessage || "").trim()
-    || `Interested in purchasing this ${vehicleTitle || "vehicle"}.`,
-
-    status: "interested"
-
-  };
-
-  let enquiryResult =
-  await supabase
-    .from("enquiries")
-    .insert(enquiryPayload)
-    .select("id")
-    .single();
-
-  let enquiryError = enquiryResult.error;
-  let enquiryLeadId = enquiryResult.data?.id || null;
-
-  /* Fallback: drop the newer columns if they haven't been
-     migrated yet so the lead still registers. PostgREST
-     reports unknown insert payload columns as PGRST204;
-     42703 is the raw Postgres SQLSTATE. */
-  if(
-    enquiryError &&
-    (String(enquiryError.code) === "PGRST204" ||
-     String(enquiryError.code) === "42703")
-  ){
-
-    const { error: fb, data: fbData } =
-    await supabase
-      .from("enquiries")
-      .insert({
-
-        user_id: user.id,
-        seller_id: sellerId,
-        vehicle_id: vehicleId,
-
-        name: buyerFirstName || buyerName || "",
-        email: buyerEmail || "",
-        phone: buyerPhone || "",
-
-        message:
-        (buyerMessage || "").trim()
-        || `Interested in purchasing this vehicle.`,
-
-        status: "interested"
-
-      })
-      .select("id")
-      .single();
-
-    enquiryError = fb;
-    enquiryLeadId = fbData?.id || enquiryLeadId;
-
+  if(enquiryState.alreadyCompleted){
+    return { success:true, alreadyCompleted:true };
   }
 
-  if(enquiryError){
-
-    console.error("CRM lead (enquiries) write failed:", {
-      code: enquiryError.code,
-      message: enquiryError.message,
-      details: enquiryError.details,
-      hint: enquiryError.hint
-    });
-
-    /* The interest was still recorded in vehicle_interest;
-       surface a soft warning so the caller knows. */
-    return {
-      error: "ENQUIRY_WRITE_FAILED",
-      code: enquiryError.code || null
-    };
-
-  }
+  const enquiryLeadId = enquiryState.enquiryId || null;
 
   /* =====================================
   CREATE DEALER NOTIFICATION
@@ -1650,9 +1877,11 @@ await supabase
 id,
 make,
 model,
+variant,
 year,
 price,
-image_url
+image_url,
+images
 `)
 .in("id", vehicleIds);
 
@@ -1691,10 +1920,13 @@ grouped[key] = {
 vehicle:
 vehicleMap[m.vehicle_id] || {
 
-make:"General",
-model:"Conversation",
+make:"",
+model:"",
+variant:"",
 year:"",
-price:0
+price:null,
+image_url:"",
+images:[]
 
 },
 
@@ -1711,6 +1943,11 @@ otherUser
 }
 
 grouped[key].messages.push(m);
+
+if(new Date(m.created_at || 0).getTime() >
+   new Date(grouped[key].latest?.created_at || 0).getTime()){
+  grouped[key].latest = m;
+}
 
 if(
 !m.is_read &&

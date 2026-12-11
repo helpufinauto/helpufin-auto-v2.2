@@ -1,4 +1,4 @@
-﻿import { asset } from "../js/basePath.js";
+import { asset } from "../js/basePath.js";
 
 const PLACEHOLDER = asset("/placeholder.png");
 
@@ -6,7 +6,8 @@ import {
 supabase,
 createVehicleInterest,
 createFinanceApplication,
-getUserProfile
+getUserProfile,
+sendConversationMessage
 } from "../js/api.js";
 import { navigate } from "../js/router.js";
 import {
@@ -14,6 +15,7 @@ openImage,
 showModal,
 closeModal,
 toast,
+toastSuccess,
 compareButton,
 toggleCompare,
 getCompare,
@@ -37,6 +39,61 @@ import {
 buildSocialLinks
 } from "../js/socialProfile.js";
 import { ensureScript } from "../js/cdnLoader.js";
+
+const contactEnquirySubmissionsInFlight = new Set();
+const contactEnquiryRecoveryStates = new Map();
+const interestSubmissionStates = new Map();
+
+function contactEnquiryRecoveryKey(buyerId, vehicleId, sellerId){
+  return `${String(buyerId)}:${String(vehicleId)}:${String(sellerId)}`;
+}
+
+function isUncertainContactInsertError(error){
+  if(!error) return false;
+  const details = `${error.name || ""} ${error.message || ""}`.toLowerCase();
+  if(error.name === "AbortError" || Number(error.status) === 0 ||
+     /network|fetch|timeout|connection|aborted/.test(details)){
+    return true;
+  }
+  return !error.code && !(Number(error.status) >= 400);
+}
+
+function contactEnquiryPayloadMatches(first, second){
+  return first && second &&
+    first.name === second.name &&
+    first.email === second.email &&
+    first.phone === second.phone &&
+    first.message === second.message;
+}
+
+function interestSubmissionKey(vehicleId){
+  return String(vehicleId || "");
+}
+
+async function verifyVehicleSeller(vehicleId, sellerId){
+  if(!vehicleId || !sellerId){
+    return { ok:false, reason:"missing_ids" };
+  }
+
+  const { data:vehicle, error } = await supabase
+    .from("vehicles")
+    .select("id,seller_id")
+    .eq("id", vehicleId)
+    .maybeSingle();
+
+  if(error){
+    return { ok:false, reason:"lookup_failed", error };
+  }
+  if(!vehicle){
+    return { ok:false, reason:"vehicle_missing" };
+  }
+  if(String(vehicle.id) !== String(vehicleId) ||
+     String(vehicle.seller_id) !== String(sellerId)){
+    return { ok:false, reason:"seller_mismatch" };
+  }
+
+  return { ok:true, vehicle };
+}
 
 /* =========================================
 LUCIDE — ON-DEMAND, PINNED (Phase 7)
@@ -187,7 +244,7 @@ phone:
 (profile?.phone || "").trim(),
 
 address:
-(profile?.dealership_address || "").trim(),
+(profile?.dealership_address || profile?.province || "").trim(),
 
 socialLinks:
 buildSocialLinks(profile?.social_links || {})
@@ -210,11 +267,11 @@ buildSocialLinks(profile?.social_links || {})
    stay empty until the migration exists. */
 
 const SELLER_BASE_COLUMNS =
-"dealership_logo, avatar_url, dealership_name, name, surname, account_type";
+"dealership_logo, avatar_url, dealership_name, name, surname, account_type, phone, province";
 
 const SELLER_EXTENDED_COLUMNS =
 SELLER_BASE_COLUMNS +
-", dealership_email, phone, dealership_address, social_links";
+", dealership_email, dealership_address, social_links";
 
 async function fetchSellerIdentity(sellerId){
 
@@ -1053,22 +1110,30 @@ data-vehicle-id="${v.id}"
 onclick="saveVehicle('${v.id}')"
 class="vehicle-detail-icon-action rounded-full border flex items-center justify-center transition-all border-slate-200 bg-white hover:border-[#3B82F6]"
 title="Save Vehicle"
+aria-label="Save vehicle"
 >
 <svg class="vehicle-detail-action-icon text-slate-700" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
 <path stroke-linecap="round" stroke-linejoin="round" d="M5 5a2 2 0 012-2h10a2 2 0 012 2v16l-7-4-7 4V5z"/>
 </svg>
+<span>Save</span>
 </button>
 
 <!-- Compare â€” styled like the Browse card action buttons -->
 <label
 onclick="event.stopPropagation()"
-class="vehicle-detail-icon-action rounded-full border flex items-center justify-center cursor-pointer transition-all ${getCompare().includes(v.id) ? 'border-[#3B82F6] bg-[#3B82F6]/10' : 'border-slate-200 bg-white hover:border-[#3B82F6]'}"
+class="vehicle-detail-icon-action rounded-full border flex items-center justify-center cursor-pointer transition-all ${getCompare().includes(v.id) ? 'border-[#3B82F6] bg-[#3B82F6]/10 active' : 'border-slate-200 bg-white hover:border-[#3B82F6]'}"
 title="Compare Vehicle"
+aria-label="Compare vehicle"
+role="checkbox"
+tabindex="0"
+aria-checked="${getCompare().includes(v.id) ? 'true' : 'false'}"
+onkeydown="if(event.key===' '||event.key==='Enter'){event.preventDefault();this.querySelector('input').click()}"
 >
-<input type="checkbox" data-compare="${v.id}" ${getCompare().includes(v.id) ? "checked" : ""} onchange="event.stopPropagation(); toggleVehicleCompare('${v.id}')" class="hidden"/>
+<input type="checkbox" data-compare="${v.id}" ${getCompare().includes(v.id) ? "checked" : ""} onchange="event.stopPropagation(); this.parentElement.setAttribute('aria-checked', String(this.checked)); toggleVehicleCompare('${v.id}')" class="hidden"/>
 <svg class="vehicle-detail-action-icon ${getCompare().includes(v.id) ? 'text-[#3B82F6]' : 'text-slate-700'}" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
 <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h7"/><path stroke-linecap="round" stroke-linejoin="round" d="M4 17h7"/><path stroke-linecap="round" stroke-linejoin="round" d="M13 7h7"/><path stroke-linecap="round" stroke-linejoin="round" d="M13 17h7"/><circle cx="10" cy="7" r="2"/><circle cx="14" cy="17" r="2"/>
 </svg>
+<span>Compare</span>
 </label>
 
 <!-- Interested â€” registers real interest tied to the signed-in
@@ -1086,6 +1151,14 @@ title="Interested in this vehicle"
 </button>
 
 ${v.seller_id ? `
+<button
+type="button"
+onclick="messageSeller('${v.id}','${v.seller_id}')"
+class="btn btn-dark vehicle-detail-contact-action flex items-center justify-center gap-1.5 text-[13px]"
+>
+<i data-lucide="message-circle" class="w-3.5 h-3.5" aria-hidden="true"></i>
+<span>Message Seller</span>
+</button>
 <button
 onclick="openEnquiry('${v.id}','${v.seller_id}')"
 class="btn btn-dark vehicle-detail-contact-action flex items-center justify-center gap-1.5 text-[13px]"
@@ -2769,7 +2842,136 @@ loadLucide().then(() => lucide.createIcons());
 
 };
 
+window.messageSeller = async function(vehicleId, sellerId){
+  const { data:userData } = await supabase.auth.getUser();
+  const user = userData?.user;
+  if(!user){
+    toast("Please login to message the seller");
+    navigate("/login");
+    return;
+  }
+
+  const { data:vehicle, error } = await supabase
+    .from("vehicles")
+    .select("id,seller_id,make,model,year,price,image_url")
+    .eq("id", vehicleId)
+    .maybeSingle();
+  if(error || !vehicle){
+    console.error("Message Seller vehicle lookup failed:", error);
+    toast(error ? "Could not load this vehicle. Please try again." : "This vehicle is no longer available.");
+    return;
+  }
+  const actualSellerId = vehicle.seller_id;
+  if(!actualSellerId){
+    toast("This vehicle has no seller available to message.");
+    return;
+  }
+  if(String(user.id) === String(actualSellerId)){
+    toast("You cannot message yourself about your vehicle");
+    return;
+  }
+
+  const identity = await fetchSellerIdentity(actualSellerId);
+  const sellerName = identity?.isDealer
+    ? (identity.dealershipName || "Dealership")
+    : (identity?.sellerName || "Seller");
+  const sellerAvatar = identity?.imageUrl
+    ? `<img src="${escapeVehicleHtml(identity.imageUrl)}" alt="" class="h-8 w-8 rounded-full object-cover">`
+    : `<span class="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-xs font-bold">${escapeVehicleHtml(identity?.initials || "HU")}</span>`;
+  const image = vehicle.image_url || PLACEHOLDER;
+  const vehicleName = [vehicle.year, vehicle.make, vehicle.model].filter(Boolean).join(" ");
+
+  showModal(`
+    <div class="modal-box w-full max-w-lg space-y-4">
+      <div class="flex items-start gap-3">
+        <img src="${escapeVehicleHtml(image)}" alt="${escapeVehicleHtml(vehicleName)}" class="h-20 w-28 rounded-xl object-cover bg-slate-100" onerror="this.src='${PLACEHOLDER}'">
+        <div class="min-w-0 flex-1">
+          <h2 class="text-lg font-bold">Message Seller</h2>
+          <p class="font-semibold text-slate-800">${escapeVehicleHtml(vehicleName || "Vehicle")}</p>
+          <p class="text-sm text-slate-600">R ${Number(vehicle.price || 0).toLocaleString()}</p>
+          <div class="mt-2 flex items-center gap-2 text-sm text-slate-600">${sellerAvatar}<span>To: ${escapeVehicleHtml(sellerName)}</span><span class="text-xs">${identity?.isDealer ? "Dealership" : "Seller"}</span></div>
+        </div>
+      </div>
+      <textarea id="messageSellerText" rows="5" maxlength="4000" class="w-full rounded-xl border border-slate-300 p-3" placeholder="Write your message..."></textarea>
+      <p id="messageSellerStatus" class="min-h-5 text-sm text-slate-600" role="status" aria-live="polite"></p>
+      <div class="flex flex-col gap-2 sm:flex-row">
+        <button id="messageSellerSend" type="button" class="btn btn-gold w-full">Send Message</button>
+        <button id="messageSellerClose" type="button" class="btn btn-dark w-full">Close</button>
+        <button id="messageSellerOpenThread" type="button" class="btn btn-dark hidden w-full">Open Conversation</button>
+      </div>
+    </div>
+  `);
+
+  const input = document.getElementById("messageSellerText");
+  const sendButton = document.getElementById("messageSellerSend");
+  const status = document.getElementById("messageSellerStatus");
+  const openThread = document.getElementById("messageSellerOpenThread");
+  document.getElementById("messageSellerClose").onclick = () => closeModal();
+  openThread.onclick = () => {
+    sessionStorage.setItem("hufaOpenConversation", JSON.stringify({
+      vehicle_id:vehicle.id,
+      other_user_id:actualSellerId
+    }));
+    closeModal();
+    navigate("/messages");
+  };
+  sendButton.onclick = async () => {
+    const message = input.value.trim();
+    if(!message){
+      status.textContent = "Enter a message before sending.";
+      input.focus();
+      return;
+    }
+    sendButton.disabled = true;
+    status.textContent = "Sending message…";
+    let result;
+    try{
+      result = await sendConversationMessage({
+        receiverId:actualSellerId,
+        vehicleId:vehicle.id,
+        message
+      });
+    }catch(sendError){
+      console.error("Message Seller send failed:", sendError);
+      status.textContent = "Message could not be sent. Your text is still here; please retry.";
+      sendButton.disabled = false;
+      return;
+    }
+    if(result?.error || !result?.success){
+      status.textContent = `Message could not be sent${result?.error ? `: ${result.error}` : ""}. Your text is still here; please retry.`;
+      sendButton.disabled = false;
+      return;
+    }
+    status.textContent = "";
+    toastSuccess("Message sent successfully", "Your message has been delivered.");
+    input.disabled = true;
+    sendButton.classList.add("hidden");
+    openThread.classList.remove("hidden");
+  };
+  input.focus();
+  loadLucide().then(() => lucide.createIcons());
+};
+
 window.submitEnquiry = async function(vehicleId, sellerId){
+
+if(!vehicleId || !sellerId){
+  toast("Could not verify this vehicle and seller. Please refresh and try again.");
+  return;
+}
+
+const submissionKey = `${String(vehicleId)}:${String(sellerId)}`;
+if(contactEnquirySubmissionsInFlight.has(submissionKey)) return;
+contactEnquirySubmissionsInFlight.add(submissionKey);
+
+const sendButton = document.getElementById("sendEnq");
+const originalButtonLabel = sendButton?.textContent || "Send";
+let submissionSucceeded = false;
+let recoveryState = null;
+let currentStep = "preflight";
+if(sendButton){
+  sendButton.disabled = true;
+  sendButton.textContent = "Sending...";
+}
 
 try{
 
@@ -2786,6 +2988,13 @@ return;
 
 }
 
+const vehicleCheck = await verifyVehicleSeller(vehicleId, sellerId);
+if(!vehicleCheck.ok){
+  console.warn("Contact Seller vehicle/seller validation failed:", vehicleCheck.reason, vehicleCheck.error || "");
+  toast("Could not verify this vehicle and seller. Please refresh and try again.");
+  return;
+}
+
 const name =
 document.getElementById("enqName").value;
 
@@ -2798,137 +3007,239 @@ document.getElementById("enqPhone").value;
 const message =
 document.getElementById("enqMsg").value;
 
-/* =====================================
-SAVE ENQUIRY
-===================================== */
+const payload = { name, email, phone, message };
+const recoveryKey = contactEnquiryRecoveryKey(user.id, vehicleId, sellerId);
+recoveryState = contactEnquiryRecoveryStates.get(recoveryKey);
 
-const { error } = await supabase
-.from("enquiries")
-.insert({
-
-user_id: user.id,
-seller_id: sellerId,
-vehicle_id: vehicleId,
-
-name,
-email,
-phone,
-message
-
-});
-
-if(error){
-
-console.error(error);
-
-toast("Failed to send enquiry");
-return;
-
+if(recoveryState && recoveryState.payload &&
+   !contactEnquiryPayloadMatches(recoveryState.payload, payload)){
+  toast("A previous submission is still being recovered. Restore its original details before retrying.");
+  return;
 }
 
-/* =====================================
-CREATE / GET CONVERSATION
-===================================== */
-
-let conversationId = null;
-
-/* check existing conversation */
-const { data: existingConversation } =
-await supabase
-.from("conversations")
-.select("id")
-.eq("buyer_id", user.id)
-.eq("seller_id", sellerId)
-.eq("vehicle_id", vehicleId)
-.maybeSingle();
-
-if(existingConversation){
-
-conversationId = existingConversation.id;
-
-}else{
-
-/* create new conversation */
-const { data: newConversation, error: conversationError } =
-await supabase
-.from("conversations")
-.insert({
-
-buyer_id: user.id,
-seller_id: sellerId,
-vehicle_id: vehicleId
-
-})
-.select()
-.single();
-
-if(conversationError){
-
-console.error(conversationError);
-
-toast("Failed to create conversation");
-return;
-
+if(!recoveryState){
+  recoveryState = {
+    payload,
+    enquiryId:null,
+    enquiryStatus:"not_started",
+    conversationId:null,
+    conversationStatus:"not_started",
+    messageStatus:"not_started",
+    notificationStatus:"not_started"
+  };
+  contactEnquiryRecoveryStates.set(recoveryKey, recoveryState);
 }
 
-conversationId = newConversation.id;
-
+const uncertainStep = ["enquiryStatus", "conversationStatus", "messageStatus", "notificationStatus"]
+  .find((statusKey) => recoveryState[statusKey] === "unknown");
+if(uncertainStep){
+  toast("We couldn't confirm whether the previous submission step completed. Please verify its status before retrying.");
+  return;
 }
 
-/* =====================================
-SAVE MESSAGE
-===================================== */
+/* Save the enquiry once and retain its returned ID for this page session. */
+  if(!recoveryState.enquiryId){
+    currentStep = "enquiry";
+    recoveryState.enquiryStatus = "pending";
+    let enquiryResult;
+    try{
+      enquiryResult = await supabase
+        .from("enquiries")
+        .insert({
+          user_id:user.id,
+          seller_id:sellerId,
+          vehicle_id:vehicleId,
+          name,
+          email,
+          phone,
+          message
+        })
+        .select("id")
+        .single();
+    }catch(insertError){
+      recoveryState.enquiryStatus = "unknown";
+      console.error("Enquiry insert outcome is uncertain:", insertError);
+      toast("We couldn't confirm whether your enquiry was saved. Please verify its status before retrying.");
+      return;
+    }
 
-const { error: messageError } =
-await supabase
-.from("messages")
-.insert({
+    if(enquiryResult?.error){
+      console.error(enquiryResult.error);
+      if(isUncertainContactInsertError(enquiryResult.error)){
+        recoveryState.enquiryStatus = "unknown";
+        toast("We couldn't confirm whether your enquiry was saved. Please verify its status before retrying.");
+      }else{
+        recoveryState.enquiryStatus = "not_started";
+        toast("Failed to send enquiry");
+      }
+      return;
+    }
 
-conversation_id: conversationId,
+    if(!enquiryResult?.data?.id){
+      recoveryState.enquiryStatus = "unknown";
+      toast("We couldn't confirm whether your enquiry was saved. Please verify its status before retrying.");
+      return;
+    }
+    recoveryState.enquiryId = enquiryResult.data.id;
+    recoveryState.enquiryStatus = "confirmed";
+  }
 
-sender_id: user.id,
-receiver_id: sellerId,
+  /* Find the existing conversation before creating one. */
+  let conversationId = recoveryState.conversationId;
+  if(!conversationId){
+    currentStep = "conversation_lookup";
+    let lookupResult;
+    try{
+      lookupResult = await supabase
+        .from("conversations")
+        .select("id")
+        .eq("buyer_id", user.id)
+        .eq("seller_id", sellerId)
+        .eq("vehicle_id", vehicleId)
+        .maybeSingle();
+    }catch(lookupError){
+      console.error("Conversation lookup failed:", lookupError);
+      toast("Your enquiry was saved, but we couldn't check for its conversation. Please retry.");
+      return;
+    }
 
-vehicle_id: vehicleId,
+    if(lookupResult?.error){
+      console.error("Conversation lookup failed:", lookupResult.error);
+      toast("Your enquiry was saved, but we couldn't check for its conversation. Please retry.");
+      return;
+    }
+    if(!lookupResult || !Object.prototype.hasOwnProperty.call(lookupResult, "data")){
+      console.error("Conversation lookup returned no confirmed result:", lookupResult);
+      toast("Your enquiry was saved, but we couldn't check for its conversation. Please retry.");
+      return;
+    }
 
-message,
-phone
+    if(lookupResult?.data){
+      if(!lookupResult.data.id){
+        toast("Your enquiry was saved, but the conversation could not be identified. Please retry.");
+        return;
+      }
+      conversationId = lookupResult.data.id;
+      recoveryState.conversationId = conversationId;
+      recoveryState.conversationStatus = "confirmed";
+    }else{
+      currentStep = "conversation_create";
+      recoveryState.conversationStatus = "pending";
+      let createResult;
+      try{
+        createResult = await supabase
+          .from("conversations")
+          .insert({
+            buyer_id:user.id,
+            seller_id:sellerId,
+            vehicle_id:vehicleId
+          })
+          .select("id")
+          .single();
+      }catch(createError){
+        recoveryState.conversationStatus = "unknown";
+        console.error("Conversation creation outcome is uncertain:", createError);
+        toast("Your enquiry was saved, but we couldn't confirm the conversation. Please verify its status before retrying.");
+        return;
+      }
 
-});
+      if(createResult?.error){
+        console.error(createResult.error);
+        if(isUncertainContactInsertError(createResult.error)){
+          recoveryState.conversationStatus = "unknown";
+          toast("Your enquiry was saved, but we couldn't confirm the conversation. Please verify its status before retrying.");
+        }else{
+          recoveryState.conversationStatus = "not_started";
+          toast("Failed to create conversation");
+        }
+        return;
+      }
+      if(!createResult?.data?.id){
+        recoveryState.conversationStatus = "unknown";
+        toast("Your enquiry was saved, but we couldn't confirm the conversation. Please verify its status before retrying.");
+        return;
+      }
+      conversationId = createResult.data.id;
+      recoveryState.conversationId = conversationId;
+      recoveryState.conversationStatus = "confirmed";
+    }
+  }
 
-if(messageError){
+  /* Keep the existing initial message payload; retry only if not confirmed. */
+  if(recoveryState.messageStatus !== "confirmed"){
+    currentStep = "message";
+    recoveryState.messageStatus = "pending";
+    let messageResult;
+    try{
+      messageResult = await supabase
+        .from("messages")
+        .insert({
+          conversation_id:conversationId,
+          sender_id:user.id,
+          receiver_id:sellerId,
+          vehicle_id:vehicleId,
+          message,
+          phone
+        });
+    }catch(messageError){
+      recoveryState.messageStatus = "unknown";
+      console.error("Initial message outcome is uncertain:", messageError);
+      toast("Your enquiry and conversation were saved, but we couldn't confirm the first message. Please verify its status before retrying.");
+      return;
+    }
 
-console.error(messageError);
+    if(messageResult?.error){
+      console.error(messageResult.error);
+      if(isUncertainContactInsertError(messageResult.error)){
+        recoveryState.messageStatus = "unknown";
+        toast("Your enquiry and conversation were saved, but we couldn't confirm the first message. Please verify its status before retrying.");
+      }else{
+        recoveryState.messageStatus = "not_started";
+        toast("Failed to save message");
+      }
+      return;
+    }
+    recoveryState.messageStatus = "confirmed";
+  }
 
-toast("Failed to save message");
-return;
+  /* Keep seller notification behavior and make confirmed delivery resumable. */
+  if(recoveryState.notificationStatus !== "confirmed"){
+    currentStep = "notification";
+    recoveryState.notificationStatus = "pending";
+    let notificationResult;
+    try{
+      notificationResult = await supabase
+        .from("notifications")
+        .insert({
+          user_id:sellerId,
+          title:"New Vehicle Enquiry",
+          message:`${name || "A buyer"} sent an enquiry about a vehicle.`
+        });
+    }catch(notificationError){
+      recoveryState.notificationStatus = "unknown";
+      console.error("Seller notification outcome is uncertain:", notificationError);
+      toast("Your enquiry and message were saved, but we couldn't confirm the seller notification. Please verify its status before retrying.");
+      return;
+    }
 
-}
+    if(notificationResult?.error){
+      console.error(notificationResult.error);
+      if(isUncertainContactInsertError(notificationResult.error)){
+        recoveryState.notificationStatus = "unknown";
+        toast("Your enquiry and message were saved, but we couldn't confirm the seller notification. Please verify its status before retrying.");
+      }else{
+        recoveryState.notificationStatus = "not_started";
+        toast("Your enquiry and message were saved, but the seller notification failed. Please retry.");
+      }
+      return;
+    }
+    recoveryState.notificationStatus = "confirmed";
+  }
 
-/* =====================================
-DEALER NOTIFICATION
-===================================== */
-
-await supabase
-.from("notifications")
-.insert({
-
-user_id: sellerId,
-
-title: "New Vehicle Enquiry",
-
-message:
-`${name || "A buyer"} sent an enquiry about a vehicle.`
-
-});
-
-/* =====================================
-SUCCESS
-===================================== */
-
-closeModal();
-
-toast("Message sent successfully");
+  closeModal();
+  contactEnquiryRecoveryStates.delete(recoveryKey);
+  toast("Message sent successfully");
+  submissionSucceeded = true;
 
 }catch(err){
 
@@ -2936,9 +3247,28 @@ console.error(
 "Enquiry system failed:",
 err
 );
+if(recoveryState && currentStep === "enquiry"){
+  recoveryState.enquiryStatus = "unknown";
+  toast("We couldn't confirm whether your enquiry was saved. Please verify its status before retrying.");
+}else if(recoveryState && currentStep === "conversation_create"){
+  recoveryState.conversationStatus = "unknown";
+  toast("Your enquiry was saved, but we couldn't confirm the conversation. Please verify its status before retrying.");
+}else if(recoveryState && currentStep === "message"){
+  recoveryState.messageStatus = "unknown";
+  toast("Your enquiry and conversation were saved, but we couldn't confirm the first message. Please verify its status before retrying.");
+}else if(recoveryState && currentStep === "notification"){
+  recoveryState.notificationStatus = "unknown";
+  toast("Your enquiry and message were saved, but we couldn't confirm the seller notification. Please verify its status before retrying.");
+}else{
+  toast("Something went wrong");
+}
 
-toast("Something went wrong");
-
+}finally{
+  contactEnquirySubmissionsInFlight.delete(submissionKey);
+  if(!submissionSucceeded && sendButton?.isConnected){
+    sendButton.disabled = false;
+    sendButton.textContent = originalButtonLabel;
+  }
 }
 
 };
@@ -3359,10 +3689,6 @@ try{
 const { data:userData } =
 await supabase.auth.getUser();
 
-if(userData?.user){
-return;
-}
-
 const btn =
 document.getElementById("vehicleSaveBtn");
 
@@ -3370,8 +3696,16 @@ if(!btn){
 return;
 }
 
-const saved =
-isGuestSaved(vehicleId);
+let saved = isGuestSaved(vehicleId);
+if(userData?.user){
+  const { data } = await supabase
+    .from("saved_vehicles")
+    .select("vehicle_id")
+    .eq("user_id", userData.user.id)
+    .eq("vehicle_id", vehicleId)
+    .maybeSingle();
+  saved = !!data;
+}
 
 btn.classList.toggle("border-[#3B82F6]", saved);
 btn.classList.toggle("bg-[#3B82F6]/10", saved);
@@ -3380,6 +3714,8 @@ btn.classList.toggle("bg-white", !saved);
 
 const svg =
 btn.querySelector("svg");
+
+btn.setAttribute("aria-pressed", String(saved));
 
 if(svg){
 
@@ -3436,19 +3772,29 @@ window.saveVehicle = async function(vehicleId){
 
   }
 
-const { error } = await supabase
-.from("saved_vehicles")
-.upsert({
-  user_id: userData.user.id,
-  vehicle_id: vehicleId
-}, { onConflict: ["user_id","vehicle_id"] });
+const { data:existing, error:lookupError } = await supabase
+  .from("saved_vehicles")
+  .select("vehicle_id")
+  .eq("user_id", userData.user.id)
+  .eq("vehicle_id", vehicleId)
+  .maybeSingle();
+
+if(lookupError){
+  toast("Could not update saved vehicle");
+  return;
+}
+
+const { error } = existing
+  ? await supabase.from("saved_vehicles").delete().eq("user_id", userData.user.id).eq("vehicle_id", vehicleId)
+  : await supabase.from("saved_vehicles").insert({ user_id:userData.user.id, vehicle_id:vehicleId });
 
 if(error){
   toast("Failed to save vehicle");
   return;
 }
 
-  toast("Saved successfully");
+  toast(existing ? "Removed from saved" : "Saved successfully");
+  syncVehicleSaveButton(vehicleId);
 };
 
 window.setMainImage = function(src){
@@ -3526,6 +3872,12 @@ document.getElementById(
 "vehicleSellerCard"
 );
 
+const avatar = document.getElementById("vehicleSellerAvatar");
+const nameEl = document.getElementById("vehicleSellerName");
+const subEl = document.getElementById("vehicleSellerSub");
+const contactBox = document.getElementById("vehicleSellerContact");
+const socialBox = document.getElementById("vehicleSellerSocial");
+
 if(!card){
 return;
 }
@@ -3534,14 +3886,23 @@ if(!v?.seller_id){
 
 /* No seller on this vehicle â€” hide the
    card rather than show empty identity. */
-card.classList.add("hidden");
-
+if(nameEl) nameEl.textContent = "Seller information unavailable";
+if(subEl){ subEl.textContent = "No seller profile is linked to this vehicle."; subEl.classList.remove("hidden"); }
+if(avatar) avatar.textContent = "HU";
 return;
 
 }
 
-const identity =
-await fetchSellerIdentity(v.seller_id);
+card.classList.remove("hidden");
+if(nameEl) nameEl.textContent = "Loading seller…";
+if(subEl){ subEl.textContent = "Seller information"; subEl.classList.remove("hidden"); }
+
+let identity = null;
+try{
+  identity = await fetchSellerIdentity(v.seller_id);
+}catch(error){
+  console.warn("Seller identity rendering failed:", error);
+}
 
 /* The user may have navigated away while the
    profile was loading â€” re-check the card. */
@@ -3555,7 +3916,11 @@ return;
 }
 
 if(!identity){
-cardNow.classList.add("hidden");
+if(nameEl) nameEl.textContent = "Seller information unavailable";
+if(subEl){ subEl.textContent = "Please use the seller contact actions above."; subEl.classList.remove("hidden"); }
+if(avatar) avatar.textContent = "HU";
+if(contactBox) contactBox.classList.add("hidden");
+if(socialBox) socialBox.classList.add("hidden");
 return;
 }
 
@@ -3573,7 +3938,9 @@ identity.sellerName || "Private Seller";
 }
 
 if(subEl){
-subEl.textContent = "Private Seller";
+subEl.textContent = identity.address
+  ? `Private Seller · ${identity.address}`
+  : "Private Seller";
 subEl.classList.remove("hidden");
 }
 
@@ -3616,24 +3983,8 @@ const dealershipDisplayName =
    hide the card instead of leaving an empty
    container behind. Nothing is hard-coded. */
 if(!dealershipDisplayName && !identity.imageUrl){
-cardNow.classList.add("hidden");
-return;
+  if(nameEl) nameEl.textContent = "Dealership profile unavailable";
 }
-
-const avatar =
-document.getElementById(
-"vehicleSellerAvatar"
-);
-
-const nameEl =
-document.getElementById(
-"vehicleSellerName"
-);
-
-const subEl =
-document.getElementById(
-"vehicleSellerSub"
-);
 
 /* PHASE 19 â€” dealership name ONLY, loaded
    dynamically from the existing
@@ -3641,14 +3992,14 @@ document.getElementById(
    seller's first name / surname / full personal
    name must never appear in this section. */
 if(nameEl){
-nameEl.textContent = dealershipDisplayName;
+nameEl.textContent = dealershipDisplayName || "Dealership profile";
 }
 
 /* No secondary line for dealers â€” the personal
    name that used to sit here is removed. */
 if(subEl){
-subEl.textContent = "";
-subEl.classList.add("hidden");
+subEl.textContent = "Dealership";
+subEl.classList.remove("hidden");
 }
 
 if(avatar){
@@ -3691,16 +4042,6 @@ dealership actually provided. Empty fields
 produce no rows at all â€” no "N/A", no
 placeholders, no broken links.
 ========================================= */
-
-const contactBox =
-document.getElementById(
-"vehicleSellerContact"
-);
-
-const socialBox =
-document.getElementById(
-"vehicleSellerSocial"
-);
 
 if(contactBox){
 
@@ -6651,6 +6992,23 @@ console.log("Pending interest failed:", err);
 
 window.markInterested = async function(vehicleId){
 
+if(!vehicleId){
+  toast("Vehicle not found");
+  return;
+}
+
+const flowKey = interestSubmissionKey(vehicleId);
+const existingFlow = interestSubmissionStates.get(flowKey);
+if(existingFlow === "opening" || existingFlow === "submitting") return;
+if(existingFlow === "open"){
+  const modal = document.getElementById("modal");
+  if(modal && !modal.classList.contains("hidden") &&
+     document.getElementById("submitInterest")) return;
+  interestSubmissionStates.delete(flowKey);
+}
+interestSubmissionStates.set(flowKey, "opening");
+let modalOpened = false;
+
 try{
 
 const { data:userData } =
@@ -6678,29 +7036,25 @@ interest and do NOT reopen the form, so the
 user can never accidentally create a duplicate.
 ===================================== */
 
-const { data:existingInterest } =
+const { data:existingInterest, error:interestLookupError } =
 await supabase
 .from("vehicle_interest")
-.select("id")
+.select("id,seller_id")
 .eq("vehicle_id", vehicleId)
 .eq("buyer_id", user.id)
 .maybeSingle();
 
-if(existingInterest){
-
-toast("You have already sent interest for this vehicle");
-
-window.setInterestedBtnState(true);
-
-return;
-
+if(interestLookupError){
+  console.error("Interest duplicate check failed:", interestLookupError);
+  toast("Could not check whether interest was already sent. Please try again.");
+  return;
 }
 
 /* =====================================
 GET VEHICLE
 ===================================== */
 
-const { data:vehicle } =
+const { data:vehicle, error:vehicleLookupError } =
 await supabase
 .from("vehicles")
 .select(`
@@ -6710,13 +7064,53 @@ make,
 model
 `)
 .eq("id", vehicleId)
-.single();
+.maybeSingle();
 
-if(!vehicle){
+if(vehicleLookupError || !vehicle){
 
+console.error("Interest vehicle lookup failed:", vehicleLookupError);
 toast("Vehicle not found");
 return;
 
+}
+
+if(!vehicle.seller_id){
+  toast("This vehicle has no seller available.");
+  return;
+}
+
+if(existingInterest){
+  if(String(existingInterest.seller_id) !== String(vehicle.seller_id)){
+    console.error("Existing vehicle interest seller does not match the listing.");
+    toast("Could not verify your existing interest. Please try again.");
+    return;
+  }
+
+  const { data:existingLead, error:leadLookupError } = await supabase
+    .from("enquiries")
+    .select("id")
+    .eq("user_id", user.id)
+    .eq("vehicle_id", vehicle.id)
+    .eq("seller_id", vehicle.seller_id)
+    .eq("lead_source", "vehicle_interest")
+    .limit(1)
+    .maybeSingle();
+
+  if(leadLookupError){
+    console.error("Existing interest enquiry check failed:", leadLookupError);
+    toast("Could not verify whether your interest submission is complete. Please try again.");
+    return;
+  }
+
+  if(existingLead){
+    toast("You have already sent interest for this vehicle");
+    window.setInterestedBtnState(true);
+    return;
+  }
+
+  /* The interest exists but its lead is missing; open the current form
+     so the helper can safely complete only that missing record. */
+  window.setInterestedBtnState(true);
 }
 
 /* =====================================
@@ -6791,7 +7185,13 @@ document.getElementById("submitInterest").onclick = () =>
 submitInterest(vehicleId, vehicle.seller_id);
 
 document.getElementById("cancelInterest").onclick = () =>
-closeModal();
+{
+  interestSubmissionStates.delete(flowKey);
+  closeModal();
+};
+
+interestSubmissionStates.set(flowKey, "open");
+modalOpened = true;
 
 loadLucide().then(() => lucide.createIcons());
 
@@ -6804,6 +7204,10 @@ err
 
 toast("Something went wrong");
 
+}finally{
+  if(!modalOpened && interestSubmissionStates.get(flowKey) === "opening"){
+    interestSubmissionStates.delete(flowKey);
+  }
 }
 
 };
@@ -6860,7 +7264,30 @@ return;
 const buyerName =
 `${name} ${surname}`.trim();
 
+if(!vehicleId || !sellerId){
+  toast("Could not verify this vehicle and seller. Please try again.");
+  return;
+}
+
+const flowKey = interestSubmissionKey(vehicleId);
+if(interestSubmissionStates.get(flowKey) !== "open") return;
+interestSubmissionStates.set(flowKey, "submitting");
+
+const submitButton = document.getElementById("submitInterest");
+const originalButtonLabel = submitButton?.textContent || "Submit Interest";
+if(submitButton){
+  submitButton.disabled = true;
+  submitButton.textContent = "Sending...";
+}
+
 try{
+
+const vehicleCheck = await verifyVehicleSeller(vehicleId, sellerId);
+if(!vehicleCheck.ok){
+  console.warn("Express Interest vehicle/seller validation failed:", vehicleCheck.reason, vehicleCheck.error || "");
+  toast("Could not verify this vehicle and seller. Please try again.");
+  return;
+}
 
 /* =====================================
 CREATE INTEREST
@@ -6888,13 +7315,29 @@ toast("You already showed interest in this vehicle");
 
 window.setInterestedBtnState(true);
 closeModal();
+interestSubmissionStates.delete(flowKey);
 return;
 
 }
 
 if(result?.error){
 
-toast("Failed to send interest");
+if(result.error === "ENQUIRY_WRITE_FAILED"){
+  window.setInterestedBtnState(true);
+  toast("Your interest was recorded, but its enquiry could not be saved. You can retry this form safely.");
+}else if(result.error === "ENQUIRY_LOOKUP_FAILED"){
+  window.setInterestedBtnState(true);
+  toast("Your interest was recorded, but we couldn't check for its enquiry. Please retry when the connection is stable.");
+}else if(result.error === "ENQUIRY_STATUS_UNVERIFIED"){
+  window.setInterestedBtnState(true);
+  toast("Your interest was recorded, but the enquiry status needs verification. Please retry after checking your connection.");
+}else if(result.error === "INTEREST_STATUS_UNVERIFIED"){
+  toast("We couldn't confirm whether your interest was recorded. Please retry after checking your connection.");
+}else if(result.error === "INTEREST_LOOKUP_FAILED"){
+  toast("Could not check your existing interest. Please try again.");
+}else{
+  toast("Failed to send interest");
+}
 return;
 
 }
@@ -6960,6 +7403,7 @@ Done
 
 document.getElementById("interestDoneBtn").onclick = () =>
 closeModal();
+interestSubmissionStates.delete(flowKey);
 
 }catch(err){
 
@@ -6970,6 +7414,14 @@ err
 
 toast("Something went wrong");
 
+}finally{
+  if(interestSubmissionStates.get(flowKey) === "submitting"){
+    interestSubmissionStates.set(flowKey, "open");
+  }
+  if(interestSubmissionStates.get(flowKey) === "open" && submitButton?.isConnected){
+    submitButton.disabled = false;
+    submitButton.textContent = originalButtonLabel;
+  }
 }
 
 };

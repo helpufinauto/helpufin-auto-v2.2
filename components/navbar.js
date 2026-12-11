@@ -272,28 +272,6 @@ gap-2
 Sign Up
 </span>
 
-<div
-id="dashboardNotifBadge"
-class="
-hidden
-absolute
--top-2
--right-2
-min-w-[22px]
-h-[22px]
-px-1
-rounded-full
-bg-red-500
-text-white
-text-[11px]
-font-bold
-flex
-items-center
-justify-center
-">
-0
-</div>
-
 </a>
 
 <a

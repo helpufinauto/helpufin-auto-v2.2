@@ -89,6 +89,46 @@ box.remove();
 
 }
 
+export function toastSuccess(title, description){
+  const box = document.createElement("div");
+  box.className = "toast toast-hufa-success";
+  box.setAttribute("role", "status");
+  box.setAttribute("aria-live", "polite");
+  box.setAttribute("aria-atomic", "true");
+
+  const icon = document.createElement("span");
+  icon.className = "toast-success-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 4 4L19 6"/></svg>`;
+
+  const copy = document.createElement("span");
+  copy.className = "toast-success-copy";
+  const heading = document.createElement("strong");
+  heading.textContent = title;
+  const supporting = document.createElement("span");
+  supporting.textContent = description;
+  copy.append(heading, supporting);
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-success-close";
+  close.setAttribute("aria-label", "Dismiss notification");
+  close.textContent = "×";
+
+  box.append(icon, copy, close);
+  document.body.appendChild(box);
+  const dismiss = () => {
+    if(box.dataset.dismissed) return;
+    box.dataset.dismissed = "true";
+    box.classList.remove("show");
+    setTimeout(() => box.remove(), 320);
+  };
+  close.addEventListener("click", dismiss);
+  requestAnimationFrame(() => box.classList.add("show"));
+  setTimeout(dismiss, 4000);
+  return box;
+}
+
 
 
 /* ========================== */

@@ -243,54 +243,46 @@ AUTH STATE IS NOW FULLY MANAGED
 INSIDE api.js
 ========================================= */
 
-let authRefreshRunning = false;
+let authEventQueue = Promise.resolve();
 
 window.addEventListener(
 "authChanged",
  (authEvent)=>{
 
-if(authRefreshRunning){
-return;
-}
+authEventQueue = authEventQueue
+  .then(async ()=>{
+    const authEventType = authEvent?.detail?.event;
 
-authRefreshRunning = true;
+    /* Supabase fires INITIAL_SESSION after boot and refreshes access tokens
+       in the background. Neither changes the rendered application. */
+    if(authEventType === "INITIAL_SESSION" || authEventType === "TOKEN_REFRESHED"){
+      return;
+    }
 
-requestAnimationFrame(
-async ()=>{
+    /* Keep account-related navigation controls in sync without rebuilding
+       the current route or its forms. */
+    if(authEventType === "USER_UPDATED"){
+      await refreshNavAuth();
+      return;
+    }
 
-try{
+    if(authEventType === "SIGNED_IN" && !authEvent?.detail?.identityChanged){
+      await refreshNavAuth();
+      return;
+    }
 
-if(nav){
-nav.innerHTML = Navbar();
-}
+    if(nav){
+      nav.innerHTML = Navbar();
+    }
 
-/* Navbar was re-rendered — re-apply auth button
-   visibility (mobile Dashboard / Login / Logout). */
-await refreshNavAuth();
-
-const currentPath = stripBase(window.location.pathname).replace(/\/+$/, "") || "/";
-const authEventType = authEvent?.detail?.event;
-const keepUploadVehicleMounted =
-  currentPath === "/upload-vehicle" &&
-  authEvent?.detail?.authenticated === true &&
-  ["INITIAL_SESSION", "TOKEN_REFRESHED", "USER_UPDATED"].includes(authEventType);
-
-/* Session maintenance events only need to refresh the navbar. Re-running
-the protected route remounts Upload Vehicle, discards its tab-local
-catalogue UI and shows the boot overlay even though the session remains
-valid. Terminal/sign-in/recovery events still go through the router. */
-if(!keepUploadVehicleMounted){
-  await renderApp();
-}
-
-}finally{
-
-authRefreshRunning = false;
-
-}
-
-}
-);
+    await refreshNavAuth();
+    await renderApp();
+  })
+  .catch(error=>{
+    if(window.DEBUG_AUTH){
+      console.error("Auth event handling failed", error);
+    }
+  });
 
 }
 );

@@ -13,6 +13,8 @@ import {
   getFeaturedLimit
 } from "./dashboard.js";
 
+let myVehiclesRequestGeneration = 0;
+
 /* =========================================
    PHASE 5 — INVENTORY USAGE / REMAINING COUNTS
    Authoritative sources (no new source of truth):
@@ -33,7 +35,8 @@ import {
 
 export function MyVehiclesPage(){
 
-setTimeout(loadVehicles);
+const pageGeneration = ++myVehiclesRequestGeneration;
+setTimeout(()=>loadVehicles(pageGeneration));
 
 return `
 
@@ -318,7 +321,7 @@ return Array(count).fill(0).map(()=>skeletonCard()).join("");
 }
 
 
-async function loadVehicles(){
+async function loadVehicles(pageGeneration = ++myVehiclesRequestGeneration){
 
 document
 .getElementById("addVehicleBtn")
@@ -328,6 +331,10 @@ navigate("/upload-vehicle");
 
 const user =
 await getAuthUser();
+
+if(pageGeneration !== myVehiclesRequestGeneration){
+  return;
+}
 
 if(!user){
 
@@ -344,6 +351,10 @@ await supabase
 .eq("seller_id", user.id)
 .order("created_at",{ascending:false});
 
+if(pageGeneration !== myVehiclesRequestGeneration){
+  return;
+}
+
 
 if(error){
   console.error(error);
@@ -354,6 +365,10 @@ if(error){
 
 const list =
 document.getElementById("vehicleList");
+
+if(!list || !document.body.contains(list)){
+  return;
+}
 
 list.innerHTML = "";
 
@@ -398,7 +413,7 @@ shadow-[0_20px_60px_rgba(15,23,42,0.05)]
 
 `;
 
-await renderInventoryUsage(data || []);
+await renderInventoryUsage(data || [], pageGeneration);
 
 return;
 
@@ -411,7 +426,7 @@ list.innerHTML += card(v);
 
 });
 
-await renderInventoryUsage(data || []);
+await renderInventoryUsage(data || [], pageGeneration);
 
 }
 
@@ -425,7 +440,7 @@ await renderInventoryUsage(data || []);
    silently. No auth tokens / profile data logged.
    ========================================= */
 
-async function renderInventoryUsage(vehicles){
+async function renderInventoryUsage(vehicles, pageGeneration){
 
 const uploadedEl =
 document.getElementById("invUploaded");
@@ -472,11 +487,31 @@ getActiveListLimit(),
 getFeaturedLimit()
 ]);
 
+if(
+pageGeneration !== myVehiclesRequestGeneration ||
+!document.body.contains(uploadedEl) ||
+!document.body.contains(remainingEl) ||
+!document.body.contains(featUsedEl) ||
+!document.body.contains(featRemainingEl)
+){
+return;
+}
+
 vehicleLimit = activeLimit;
 featuredLimit = featLimit;
 
 const profile =
 await getUserProfile();
+
+if(
+pageGeneration !== myVehiclesRequestGeneration ||
+!document.body.contains(uploadedEl) ||
+!document.body.contains(remainingEl) ||
+!document.body.contains(featUsedEl) ||
+!document.body.contains(featRemainingEl)
+){
+return;
+}
 
 const isDealer =
 profile?.account_type === "dealer";
@@ -491,6 +526,16 @@ console.error(
 err?.message || err
 );
 
+}
+
+if(
+pageGeneration !== myVehiclesRequestGeneration ||
+!document.body.contains(uploadedEl) ||
+!document.body.contains(remainingEl) ||
+!document.body.contains(featUsedEl) ||
+!document.body.contains(featRemainingEl)
+){
+return;
 }
 
 const vehiclesRemainingText =

@@ -8,14 +8,8 @@ import { setParams } from "../js/urlState.js";
 import { parseSearchIntent, getSmartSuggestions } from "../js/searchIntent.js";
 import { renderVehicleCard, renderVehicleCardSkeletons } from "./vehicleCard.js";
 import { getCardDetailLevel } from "../js/cardDetailPreference.js";
-import {
-  getMakes, getModels, getBodyTypes, getFuelTypes, getTransmissionTypes,
-  getDriveTypes, getColours, getConditions, getSellerTypes, getProvinces,
-  getBatteryCapacities, getBatteryRanges, getChargingTimes,
-  getVehicleMakeCounts,
-  getVehicleBodyCounts,
-  getEngineCapacities, getCommercialCategories, initializeCatalog
-} from "../js/catalog.js";
+import { getHomepageInventory, getHomepageInventoryOptions, getHomepageContextualCounts, getHomepageOwnerNewPreviewBranches, combineHomepageOwnerNewPreviewResults } from "../js/homepageInventory.js";
+import { getMakes, getModels, initializeCatalog } from "../js/catalog.js";
 
 /* ==========================
 PHASE 4: PREMIUM HOMEPAGE SEARCH
@@ -100,11 +94,19 @@ const CAPSULE_DEFS = [
   { type: "fuel", label: "Fuel" },
   { type: "trans", label: "Transmission" },
   { type: "owners", label: "Ownership" },
-  { type: "verification", label: "Verification" }
+  { type: "verification", label: "Verification" },
+  { type: "priceMax", label: "Price" },
+  { type: "year", label: "Year" }
 ];
 
 let openCapsule = null;
 let capsuleGlobalListenersBound = false;
+let mobileFilterBodyOverflow = "";
+let mobileFilterBodyLocked = false;
+let mobileFilterBodyPosition = "";
+let mobileFilterBodyTop = "";
+let mobileFilterBodyWidth = "";
+let mobileFilterScrollY = 0;
 
 const capsuleCache = {
   makes: null,
@@ -126,6 +128,7 @@ TOKENS
 
 function renderTokens() {
   refreshCapsules();
+  if(document.getElementById("qfBody")) refreshHomepageQuickFilterOptions().catch(() => {});
   /* PROMINENT CLEAR FILTERS: shown beside the chips whenever any
      filter/smart token is active, hidden when the state is default.
      Same existing clearAll() ? no duplicated clearing logic. */
@@ -136,6 +139,7 @@ function renderTokens() {
   if(!searchTokens.length) {
     container.innerHTML = "";
     container.classList.add("hidden");
+    updateMobileFilterSummary();
     return;
   }
   container.classList.remove("hidden");
@@ -145,6 +149,7 @@ function renderTokens() {
       <button onclick="removeSearchToken(${i})" class="text-slate-400 hover:text-red-500 transition-colors leading-none text-[15px]">&times;</button>
     </span>
   `).join("");
+  updateMobileFilterSummary();
 }
 
 window.removeSearchToken = function(index) {
@@ -211,7 +216,15 @@ export function SearchBar(){
       <input id="q" placeholder="Search make, model, body type, fuel..."
       class="flex-1 min-w-[120px] h-[30px] bg-transparent text-[14px] font-medium text-[#081120] placeholder:text-slate-400 outline-none" autocomplete="off">
     </div>
+    <button id="homeMobileFilterOpen" type="button" class="home-mobile-filter-icon" aria-label="Open vehicle filters" title="Open vehicle filters" aria-haspopup="dialog" aria-expanded="false" aria-controls="homeMobileFilterSheet">
+      <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>
+    </button>
     <button id="go" class="h-[28px] px-2 bg-[#E48A2F] text-white text-[12px] font-semibold rounded-[6px] hover:brightness-105 transition min-w-[80px] shrink-0">Search Vehicles</button>
+  </div>
+
+  <!-- Existing selected-token nodes move below the search row on mobile. -->
+  <div id="homeMobileActiveTokens" class="hidden" aria-live="polite">
+    <div id="homeMobileTokenSlot"></div>
   </div>
 
   <!-- QUICK FILTERS (toggleable) -->
@@ -222,20 +235,18 @@ export function SearchBar(){
           <label class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Body</label>
           <select id="qfBody" class="w-full text-[12px] h-[30px] rounded-[6px] border border-slate-200 bg-white px-1.5 text-slate-700 outline-none focus:border-[#E48A2F]">
             <option value="">Any</option>
-            <option>SUV</option><option>Sedan</option><option>Hatchback</option><option>Bakkie</option>
-            <option>Coupe</option><option>Convertible</option><option>Wagon</option><option>MPV</option><option>Van</option><option>Double Cab</option>
           </select>
         </div>
         <div>
           <label class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Fuel</label>
           <select id="qfFuel" class="w-full text-[12px] h-[30px] rounded-[6px] border border-slate-200 bg-white px-1.5 text-slate-700 outline-none focus:border-[#E48A2F]">
-            <option value="">Any</option><option>Petrol</option><option>Diesel</option><option>Hybrid</option><option>Electric</option>
+            <option value="">Any</option>
           </select>
         </div>
         <div>
           <label class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Trans</label>
           <select id="qfTrans" class="w-full text-[12px] h-[30px] rounded-[6px] border border-slate-200 bg-white px-1.5 text-slate-700 outline-none focus:border-[#E48A2F]">
-            <option value="">Any</option><option>Automatic</option><option>Manual</option>
+            <option value="">Any</option>
           </select>
         </div>
         <div>
@@ -253,8 +264,7 @@ export function SearchBar(){
         <div>
           <label class="block text-[10px] font-semibold uppercase tracking-wider text-slate-400 mb-1">Price</label>
           <select id="qfPrice" class="w-full text-[12px] h-[30px] rounded-[6px] border border-slate-200 bg-white px-1.5 text-slate-700 outline-none focus:border-[#E48A2F]">
-            <option value="">Any</option><option value="100000">R100k</option><option value="200000">R200k</option>
-            <option value="300000">R300k</option><option value="500000">R500k</option><option value="1000000">R1M</option><option value="2000000">R2M</option>
+            <option value="">Any</option>
           </select>
         </div>
       </div>
@@ -265,9 +275,34 @@ export function SearchBar(){
   </div>
 
   <!-- FILTER CAPSULES (PHASE 20): Make / Model / Body Type / Fuel / Transmission / Ownership / Verification / View More -->
-  <div id="homeFilterCapsules" class="flex flex-wrap items-center gap-1.5 mt-2 px-0.5">
-    ${CAPSULE_DEFS.map(renderCapsuleButton).join("")}
+  <div id="homeFilterCapsules" class="home-filter-toolbar flex flex-nowrap items-center gap-1.5 mt-2 px-0.5 min-w-0">
+    <div class="home-filter-capsule-rail flex flex-nowrap items-center gap-1.5 min-w-0">
+      ${CAPSULE_DEFS.map(renderCapsuleButton).join("")}
+    </div>
     ${renderViewMoreButton()}
+  </div>
+
+  <div id="homeMobileFilterSheet" class="home-mobile-filter-sheet" aria-hidden="true">
+    <div class="home-mobile-filter-backdrop" data-home-filter-close aria-hidden="true"></div>
+    <section class="home-mobile-filter-panel" role="dialog" aria-modal="true" aria-labelledby="homeMobileFilterTitle" tabindex="-1">
+      <header class="home-mobile-filter-header">
+        <div>
+          <h2 id="homeMobileFilterTitle">Filters</h2>
+          <p id="homeMobileFilterSummary">No filters selected</p>
+        </div>
+        <button type="button" class="home-mobile-filter-close" data-home-filter-close aria-label="Close filters">
+          <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </header>
+      <div id="homeMobileFilterScroll" class="home-mobile-filter-scroll">
+        <p class="home-mobile-filter-help">Choose from every filter available on the homepage. Changes update your results as you select them.</p>
+        <div id="homeMobileFilterList"></div>
+      </div>
+      <footer class="home-mobile-filter-footer">
+        <button id="homeMobileFilterClear" type="button">Clear All</button>
+        <button id="homeMobileFilterApply" type="button"><span>Show Matching Vehicles</span><span id="homeMobileResultCount"></span></button>
+      </footer>
+    </section>
   </div>
 
   <!-- SUGGESTIONS -->
@@ -387,18 +422,221 @@ function injectMakeSelectorStyles(){
 
 function init(){
   injectMakeSelectorStyles();
+  injectMobileFilterStyles();
   fillMakes();
   injectMakeSelectorStyles();
   bindEvents();
   bindCapsuleGlobalListeners();
+  bindMobileFilterUi();
   refreshCapsules();
   syncHomepageFilters();
   initializeCatalog().catch(() => {});
+  refreshHomepageQuickFilterOptions().catch(error => console.warn("Homepage filter options unavailable:", error));
 
   /* PERFORMANCE FIX: removed a "pre-warm" request here that used
      count:"exact", head:true ? that mode never returns rows, so it
      could never populate vehicleCountCache. It was a wasted network
      request on every homepage load with zero effect. */
+}
+
+function injectMobileFilterStyles(){
+  if(document.getElementById("homeMobileFilterStyles")) return;
+  const style = document.createElement("style");
+  style.id = "homeMobileFilterStyles";
+  style.textContent = `
+#homeMobileFilterOpen,#homeMobileActiveTokens,#homeMobileFilterSheet{display:none}
+@media(max-width:767px){
+  #homeMobileFilterOpen{width:46px;height:48px;min-width:46px;flex:0 0 46px;display:flex !important;align-items:center;justify-content:center;padding:0;border:1px solid #dbe4ef;border-radius:9px;background:#f8fbff;color:#0A192F;box-shadow:0 1px 4px rgba(15,23,42,.05);touch-action:manipulation}
+  #homeMobileFilterOpen:focus-visible,.home-mobile-filter-close:focus-visible,.home-mobile-filter-footer button:focus-visible{outline:3px solid rgba(228,138,47,.35);outline-offset:2px}
+  #homeMobileFilterOpen svg{width:21px;height:21px;color:#0A192F}
+  #homeMobileActiveTokens:not(.hidden){display:flex !important;align-items:flex-start;gap:8px;padding:8px 1px 0;min-width:0}
+  #homeMobileTokenSlot{display:flex;flex:1;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+  #homeMobileTokenSlot #tokenContainer{display:contents}
+  #homeMobileTokenSlot #chipsClearBtn{min-height:36px;padding:6px 10px}
+  #homeFilterCapsules{display:none !important}
+  #homeMobileFilterSheet{position:fixed;inset:0;z-index:1200;display:flex !important;align-items:flex-end;justify-content:center;background:rgba(8,17,32,.46);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .18s ease,visibility .18s ease;overscroll-behavior:contain}
+  #homeMobileFilterSheet.is-open{opacity:1;visibility:visible;pointer-events:auto}
+  .home-mobile-filter-backdrop{position:absolute;inset:0;width:100%;height:100%;border:0;background:transparent}
+  .home-mobile-filter-panel{position:relative;z-index:1;width:min(100%,620px);height:min(88dvh,860px);max-height:calc(100dvh - env(safe-area-inset-top) - 8px);display:flex;flex-direction:column;overflow:hidden;border-radius:22px 22px 0 0;background:#fff;box-shadow:0 -12px 40px rgba(8,17,32,.18);padding-bottom:env(safe-area-inset-bottom);outline:none}
+  .home-mobile-filter-header{min-height:76px;display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 18px 12px;border-bottom:1px solid #eef2f7}
+  .home-mobile-filter-header h2{margin:0;color:#081120;font-size:20px;font-weight:800;letter-spacing:-.02em}
+  .home-mobile-filter-header p{margin:3px 0 0;color:#64748b;font-size:12px}
+  .home-mobile-filter-close{width:44px;height:44px;flex:0 0 44px;display:grid;place-items:center;border:1px solid #e2e8f0;border-radius:50%;background:#fff;color:#334155}
+  .home-mobile-filter-close svg{width:20px;height:20px}
+  .home-mobile-filter-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:14px 16px 20px}
+  .home-mobile-filter-help{margin:0 0 12px;color:#64748b;font-size:12px;line-height:1.45}
+  #homeMobileFilterList{display:flex;flex-direction:column;gap:8px}
+  #homeMobileFilterList [data-capsule]{width:100%;min-width:0;padding:0;border:1px solid #e2e8f0;border-radius:12px;background:#fff}
+  #homeMobileFilterList [data-capsule] .hfc-btn{width:100%;max-width:none;min-height:48px;justify-content:space-between;padding:10px 13px;border:0;border-radius:12px;text-align:left;font-size:14px}
+  #homeMobileFilterList [data-capsule] .hfc-btn.hfc-active{color:#0A192F;background:#f5f8fc}
+  #homeMobileFilterList #hfcViewMore{min-height:44px;justify-content:center;margin-top:2px;border-color:#dbe4ef}
+  .home-mobile-filter-footer{display:flex;align-items:center;gap:10px;padding:12px 16px calc(12px + env(safe-area-inset-bottom));border-top:1px solid #e8edf3;background:#fff}
+  .home-mobile-filter-footer button{min-height:48px;border-radius:11px;font-size:14px;font-weight:750}
+  #homeMobileFilterClear{flex:0 0 auto;padding:0 15px;border:1px solid #dbe2ea;background:#fff;color:#334155}
+  #homeMobileFilterApply{flex:1;display:flex;align-items:center;justify-content:center;gap:8px;padding:0 14px;border:1px solid #E48A2F;background:#E48A2F;color:#fff}
+  #homeMobileResultCount{font-size:12px;font-weight:600;opacity:.9}
+  .hfc-dd{z-index:1300 !important;max-height:min(60dvh,480px);overflow-y:auto;overscroll-behavior:contain}
+}
+@media(prefers-reduced-motion:reduce){#homeMobileFilterSheet{transition:none}}
+`;
+  document.head.appendChild(style);
+}
+
+function bindMobileFilterUi(){
+  const openButton = document.getElementById("homeMobileFilterOpen");
+  const sheet = document.getElementById("homeMobileFilterSheet");
+  const panel = sheet?.querySelector(".home-mobile-filter-panel");
+  const desktopCapsules = document.getElementById("homeFilterCapsules");
+  const capsuleRail = desktopCapsules?.querySelector(".home-filter-capsule-rail");
+  const viewMoreButton = document.getElementById("hfcViewMore");
+  const mobileList = document.getElementById("homeMobileFilterList");
+  const tokenContainer = document.getElementById("tokenContainer");
+  const chipsClearButton = document.getElementById("chipsClearBtn");
+  const tokenSlot = document.getElementById("homeMobileTokenSlot");
+  const input = document.getElementById("q");
+  if(!openButton || !sheet || !desktopCapsules || !capsuleRail || !viewMoreButton || !mobileList || !input || !tokenSlot) return;
+  document.body.appendChild(sheet);
+
+  const mobileQuery = window.matchMedia("(max-width: 767px)");
+  const syncPresentation = () => {
+    if(mobileQuery.matches){
+      while(capsuleRail.firstElementChild) mobileList.appendChild(capsuleRail.firstElementChild);
+      mobileList.appendChild(viewMoreButton);
+      tokenSlot.appendChild(tokenContainer);
+      tokenSlot.appendChild(chipsClearButton);
+      desktopCapsules.classList.add("hidden");
+    } else {
+      while(mobileList.firstElementChild){
+        const child = mobileList.firstElementChild;
+        if(child === viewMoreButton) desktopCapsules.appendChild(child);
+        else capsuleRail.appendChild(child);
+      }
+      input.parentElement.insertBefore(tokenContainer, input);
+      input.parentElement.insertBefore(chipsClearButton, input);
+      desktopCapsules.classList.remove("hidden");
+      closeHomeMobileFilters(false);
+    }
+  };
+  const closeButtons = sheet.querySelectorAll("[data-home-filter-close]");
+  openButton.addEventListener("click", () => openHomeMobileFilters());
+  closeButtons.forEach(button => button.addEventListener("click", () => closeHomeMobileFilters()));
+  document.getElementById("homeMobileFilterClear")?.addEventListener("click", clearAll);
+  document.getElementById("homeMobileFilterApply")?.addEventListener("click", () => {
+    closeAllCapsules();
+    closeHomeMobileFilters();
+    const preview = document.getElementById("homepagePreview");
+    if(preview && !preview.classList.contains("hidden")) preview.scrollIntoView({ behavior:"smooth", block:"start" });
+  });
+  sheet.addEventListener("keydown", event => {
+    if(event.key === "Escape"){
+      event.stopPropagation();
+      closeAllCapsules();
+      closeHomeMobileFilters();
+      return;
+    }
+    if(event.key !== "Tab") return;
+    const focusable = [...sheet.querySelectorAll("button:not([disabled]),input:not([disabled]),[tabindex]:not([tabindex='-1'])")].filter(el => el.getClientRects().length);
+    if(!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if(event.shiftKey && document.activeElement === first){ event.preventDefault(); last.focus(); }
+    else if(!event.shiftKey && document.activeElement === last){ event.preventDefault(); first.focus(); }
+  });
+  mobileQuery.addEventListener?.("change", syncPresentation);
+  syncPresentation();
+  updateMobileFilterSummary();
+
+  const heading = document.getElementById("previewHeading");
+  let headingObserver = null;
+  if(heading && typeof MutationObserver === "function"){
+    headingObserver = new MutationObserver(updateMobileFilterSummary);
+    headingObserver.observe(heading, { childList:true, characterData:true, subtree:true });
+  }
+  const lifecycleObserver = new MutationObserver(() => {
+    if(openButton.isConnected) return;
+    closeHomeMobileFilters(false);
+    closeAllCapsules();
+    headingObserver?.disconnect();
+    sheet.remove();
+    lifecycleObserver.disconnect();
+  });
+  lifecycleObserver.observe(document.getElementById("app") || document.body, { childList:true, subtree:true });
+}
+
+function openHomeMobileFilters(){
+  const sheet = document.getElementById("homeMobileFilterSheet");
+  if(!sheet) return;
+  closeAllCapsules();
+  mobileFilterBodyOverflow = document.body.style.overflow;
+  mobileFilterBodyPosition = document.body.style.position;
+  mobileFilterBodyTop = document.body.style.top;
+  mobileFilterBodyWidth = document.body.style.width;
+  mobileFilterScrollY = window.scrollY;
+  document.body.style.overflow = "hidden";
+  document.body.style.position = "fixed";
+  document.body.style.top = `-${mobileFilterScrollY}px`;
+  document.body.style.width = "100%";
+  mobileFilterBodyLocked = true;
+  sheet.classList.add("is-open");
+  sheet.setAttribute("aria-hidden", "false");
+  document.getElementById("homeMobileFilterOpen")?.setAttribute("aria-expanded", "true");
+  requestAnimationFrame(() => sheet.querySelector(".home-mobile-filter-close")?.focus());
+}
+
+function closeHomeMobileFilters(restoreFocus = true){
+  const sheet = document.getElementById("homeMobileFilterSheet");
+  const wasOpen = sheet?.classList.contains("is-open") || mobileFilterBodyLocked;
+  if(sheet){
+    sheet.classList.remove("is-open");
+    sheet.setAttribute("aria-hidden", "true");
+    document.getElementById("homeMobileFilterOpen")?.setAttribute("aria-expanded", "false");
+  }
+  if(wasOpen) closeAllCapsules();
+  if(mobileFilterBodyLocked){
+    document.body.style.overflow = mobileFilterBodyOverflow;
+    document.body.style.position = mobileFilterBodyPosition;
+    document.body.style.top = mobileFilterBodyTop;
+    document.body.style.width = mobileFilterBodyWidth;
+    mobileFilterBodyLocked = false;
+    window.scrollTo(0, mobileFilterScrollY);
+  }
+  if(restoreFocus && wasOpen) document.getElementById("homeMobileFilterOpen")?.focus();
+}
+
+function updateMobileFilterSummary(){
+  const verificationTypes = new Set(["certifiedPreOwned", "accidentFree", "roadworthyCertified"]);
+  const activeTypes = new Set(searchTokens.filter(token => token.type !== "smartQuery").map(token => {
+    if(token.type === "oneOwner") return "owners";
+    if(verificationTypes.has(token.type)) return "verification";
+    return token.type;
+  }));
+  const count = activeTypes.size;
+  const text = count ? `${count} filter ${count === 1 ? "category" : "categories"} selected` : "No filters selected";
+  const summary = document.getElementById("homeMobileFilterSummary");
+  if(summary) summary.textContent = text;
+  const activeTokens = document.getElementById("homeMobileActiveTokens");
+  if(activeTokens) activeTokens.classList.toggle("hidden", !searchTokens.length);
+  const resultCount = document.getElementById("homeMobileResultCount");
+  const heading = document.getElementById("previewHeading")?.textContent || "";
+  const match = heading.match(/\(([\d,]+)\)/);
+  if(resultCount) resultCount.textContent = match ? `${match[1]} vehicles` : "";
+}
+
+async function refreshHomepageQuickFilterOptions(){
+  const inventory = await getHomepageInventory();
+  for(const [type, id] of [["body", "qfBody"], ["fuel", "qfFuel"], ["trans", "qfTrans"], ["priceMax", "qfPrice"]]){
+    const select = document.getElementById(id);
+    if(!select) continue;
+    const previous = select.value;
+    const options = getHomepageInventoryOptions(inventory, type);
+    const counts = getHomepageContextualCounts(inventory, searchTokens, type, options);
+    select.replaceChildren(new Option("Any", ""));
+    options.filter(option => (counts[String(option?.value ?? option)] || 0) > 0).forEach(raw => {
+      const option = typeof raw === "object" ? raw : { value: raw, label: raw };
+      const countLabel = type === "priceMax" ? ` (${counts[String(option.value)]})` : "";
+      select.add(new Option(String(option.label || option.value) + countLabel, String(option.value)));
+    });
+    if([...select.options].some(option => option.value === previous)) select.value = previous;
+  }
 }
 
 /* ==========================
@@ -525,7 +763,7 @@ function applyQuickFilter(id) {
   if(!val) { searchTokens = searchTokens.filter(t => t.type !== m.type); renderTokens(); updatePreview(); return; }
   
   searchTokens = searchTokens.filter(t => t.type !== m.type);
-  const labels = { body: val, fuel: val, trans: val, condition: val === "new" ? "New" : "Pre-Owned", seller: val === "dealer" ? "Dealer" : "Private", priceMax: "Under R" + Number(val).toLocaleString() };
+  const labels = { body: val, fuel: val, trans: val, condition: val === "new" ? "New" : "Pre-Owned", seller: val === "dealer" ? "Dealer" : "Private", priceMax: "Up to R" + Number(val).toLocaleString() };
   searchTokens.push({ type: m.type, value: val, label: labels[m.type] || val });
   renderTokens();
   updatePreview();
@@ -934,7 +1172,7 @@ attached to the capsule that opened them.
 function renderCapsuleButton(def){
   return `
     <div class="relative" data-capsule="${def.type}">
-      <button id="hfcBtn-${def.type}" type="button" onclick="toggleHomeCapsule('${def.type}')"
+      <button id="hfcBtn-${def.type}" type="button" aria-expanded="false" onclick="toggleHomeCapsule('${def.type}')"
 class="hfc-btn inline-flex items-center gap-1 max-w-[170px] px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[12px] font-medium text-[#081120] hover:border-[#3B82F6] hover:text-[#3B82F6] transition-all">
         <span id="hfcLabel-${def.type}" class="truncate min-w-0">${def.label}</span>
         <svg id="hfcChev-${def.type}" class="w-3 h-3 shrink-0 transition-transform duration-200" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -946,10 +1184,10 @@ class="hfc-btn inline-flex items-center gap-1 max-w-[170px] px-2.5 py-1 rounded-
 
 function renderViewMoreButton(){
   return `
-    <button id="hfcViewMore" type="button" onclick="navigate('/browse')"
+    <button id="hfcViewMore" type="button" aria-label="View more filters" title="View More" onclick="navigate('/browse')"
 class="hfc-view-btn inline-flex items-center gap-1 shrink-0 px-2.5 py-1 rounded-full bg-white border border-slate-200 text-[12px] font-semibold text-[#081120] hover:border-[#3B82F6] hover:text-[#3B82F6] hover:bg-[rgba(59,130,246,0.10)] transition-all">
-      View More
-      <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+      More
+      <svg class="w-3 h-3 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/>
       </svg>
     </button>`;
@@ -1011,67 +1249,24 @@ function positionCapsuleDD(dd, btn){
 }
 
 async function loadCapsuleOptions(type){
+  const inventory = await getHomepageInventory();
+  const options = getHomepageInventoryOptions(inventory, type);
+  const counts = getHomepageContextualCounts(inventory, searchTokens, type, options);
+  const availableOptions = options.filter(option => (counts[String(option?.value ?? option)] || 0) > 0);
   if(type === "make"){
-    const counts = await getVehicleMakeCounts();
-    const values = Object.keys(counts).sort((a,b)=>a.localeCompare(b));
+    const values = availableOptions;
     capsuleCache.makes = values;
     return { options: values, counts, emptyMsg: "No makes available yet" };
   }
   if(type === "model"){
     const makeTok = getToken("make");
     if(!makeTok) return { needsMake: true, options: [], emptyMsg: "" };
-    const makes = String(makeTok.value).split(",").map(v=>v.trim()).filter(Boolean);
-    const cacheKey = makes.join(",");
-    if(!capsuleCache.modelsByMake[cacheKey]){
-      const values = [];
-      for(const mk of makes){
-        const models = await getModels(mk);
-        (models || []).forEach(m => { if(!values.includes(m)) values.push(m); });
-      }
-      values.sort((a,b)=>String(a).localeCompare(String(b)));
-      if(values.length) capsuleCache.modelsByMake[cacheKey] = values;
-    }
-    return { options: capsuleCache.modelsByMake[cacheKey] || [], emptyMsg: "No models found for this make" };
+    const makes = String(makeTok.value).split(",").map(v=>v.trim().toLowerCase()).filter(Boolean);
+    const modelOptions = availableOptions.filter(model => inventory.some(v => makes.some(mk => String(v.make || "").toLowerCase().includes(mk)) && v.model === model));
+    return { options: modelOptions, counts: Object.fromEntries(modelOptions.map(v => [v, counts[v]])), emptyMsg: "No models found for this make" };
   }
-  if(type === "body"){
-    if(!capsuleCache.body){
-      const values = await getBodyTypes();
-      if(values && values.length) capsuleCache.body = values;
-    }
-    const __bodyCounts = await getVehicleBodyCounts();
-    return { options: capsuleCache.body || [], counts: __bodyCounts, emptyMsg: "No body types available yet" };
-  }
-  if(type === "fuel"){
-    if(!capsuleCache.fuel){
-      const values = await getFuelTypes();
-      if(values && values.length) capsuleCache.fuel = values;
-    }
-    return { options: capsuleCache.fuel || [], emptyMsg: "No fuel types available yet" };
-  }
-  if(type === "trans"){
-    if(!capsuleCache.trans){
-      const values = await getTransmissionTypes();
-      if(values && values.length) capsuleCache.trans = values;
-    }
-    return { options: capsuleCache.trans || [], emptyMsg: "No transmission types available yet" };
-  }
-  if(type === "owners"){
-    /* Existing ownership values supported by the app's owners filter */
-    return { options: [
-      { value: "1", label: "1" },
-      { value: "2", label: "2" },
-      { value: "3", label: "3+" }
-    ], emptyMsg: "No ownership options available" };
-  }
-  if(type === "verification"){
-    /* Existing verification fields supported by the Browse page */
-    return { options: [
-      { value: "ownershipVerified", label: "Ownership Verified" },
-      { value: "certifiedPreOwned", label: "Certified Pre-Owned" },
-      { value: "roadworthyCertified", label: "Roadworthy Certificate" },
-      { value: "accidentFree", label: "Accident Free" }
-    ], emptyMsg: "No verification options available" };
-  }
+  if(["body", "fuel", "trans", "owners", "verification", "year", "priceMax"].includes(type))
+    return { options: availableOptions, counts, emptyMsg: "No options available" };
   return { options: [], emptyMsg: "No options available" };
 }
 
@@ -1118,6 +1313,12 @@ function renderCapsuleOptions(type, options, emptyMsg, counts){
     optLabel.className = "hfc-opt-label";
     optLabel.textContent = optLabelText;
     optBtn.appendChild(optLabel);
+    if(counts && Number.isFinite(Number(counts[optValue]))) {
+      const count = document.createElement("span");
+      count.className = "hfc-make-count";
+      count.textContent = `(${counts[optValue]})`;
+      optBtn.appendChild(count);
+    }
     if(sel){
       optBtn.insertAdjacentHTML("beforeend", '<svg class="w-3.5 h-3.5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>');
     }
@@ -1348,6 +1549,8 @@ async function openCapsuleDropdown(type){
   const dd = ensureCapsuleDD(type);
   openCapsule = type;
   btn.classList.add("hfc-open");
+  btn.setAttribute("aria-expanded", "true");
+  btn.setAttribute("aria-controls", `hfcDD-${type}`);
   document.getElementById("hfcChev-" + type)?.classList.add("rotate-180");
 
   // Keep the rest of the search UI tidy while a capsule dropdown is open
@@ -1373,7 +1576,7 @@ async function openCapsuleDropdown(type){
     } else if(type === "body"){
       renderBodyCapsule(dd, result);
     } else {
-      renderCapsuleOptions(type, result.options, result.emptyMsg);
+      renderCapsuleOptions(type, result.options, result.emptyMsg, result.counts);
     }
     positionCapsuleDD(dd, btn);
   } catch(err){
@@ -1391,6 +1594,7 @@ function closeAllCapsules(){
   document.querySelectorAll(".hfc-dd").forEach(dd => dd.classList.add("hidden"));
   CAPSULE_DEFS.forEach(def => {
     document.getElementById("hfcBtn-" + def.type)?.classList.remove("hfc-open");
+    document.getElementById("hfcBtn-" + def.type)?.setAttribute("aria-expanded", "false");
     document.getElementById("hfcChev-" + def.type)?.classList.remove("rotate-180");
   });
   openCapsule = null;
@@ -1412,11 +1616,8 @@ async function enforceModelValidity(){
   const makes = String(makeTok.value).split(",").map(v=>v.trim()).filter(Boolean);
   if(!makes.length){ removeTokenType("model"); return; }
   try {
-    const models = [];
-    for(const mk of makes){
-      const ms = await getModels(mk);
-      (ms || []).forEach(m => { if(!models.includes(m)) models.push(m); });
-    }
+    const inventory = await getHomepageInventory();
+    const models = inventory.filter(v => makes.some(mk => String(v.make || "").toLowerCase().includes(mk.toLowerCase()))).map(v => v.model).filter(Boolean);
     if(models.length && !models.includes(modelTok.value)) removeTokenType("model");
   } catch(e) { /* catalog unavailable ? keep existing selection */ }
 }
@@ -1473,6 +1674,22 @@ PREVIEW
 ========================== */
 
 let previewRequestId = 0;
+
+async function searchHomepagePreview(browseFilters){
+  if(String(browseFilters.owners) !== "0")
+    return searchVehicles(browseFilters, { limit: 8 });
+
+  const branches = getHomepageOwnerNewPreviewBranches(browseFilters);
+  const ownerZeroResult = await searchVehicles(branches.ownerZero, { limit: 8 });
+  const newConditionResult = branches.conditionNew
+    ? await searchVehicles(branches.conditionNew, { limit: 8 })
+    : { data: [], count: 0 };
+  const overlapResult = branches.overlap
+    ? await searchVehicles(branches.overlap, { limit: 1 })
+    : { count: 0 };
+
+  return combineHomepageOwnerNewPreviewResults(ownerZeroResult, newConditionResult, overlapResult);
+}
 
 /* PHASE 3B ? LIST / GRID view switcher.
    Toggles the presentation class on #previewGrid and the active state
@@ -1549,7 +1766,7 @@ async function updatePreview() {
        engine-size targets, mileage ceilings, city/province?) and
        merges it under the hard token filters above. */
     const browseFilters = mapToBrowseFilters({ ...filters, ...(smartQ ? { q: smartQ } : {}) });
-    const { data, count } = await searchVehicles(browseFilters, { limit: 8 });
+    const { data, count } = await searchHomepagePreview(browseFilters);
     if(currentRequest !== previewRequestId) return;
 
     heading.textContent = `Preview Results (${count || 0})`;

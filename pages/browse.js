@@ -18,8 +18,6 @@ import {
   removeGuestSaved
 } from "../js/guestStore.js";
 import {
-  getVehicleMakeCounts,
-  getVehicleBodyCounts,
   getMakes,
   getModels,
   getVariants,
@@ -56,8 +54,32 @@ import {
   loadViewPreference
 } from "../components/viewToggle.js";
 import { getCardDetailLevel, setCardDetailLevel, CARD_DETAIL_CHANGE_EVENT } from "../js/cardDetailPreference.js";
+import { getBrowseFacetCounts, getBrowseFacetDefinitions, getBrowseRangeAvailability, clearBrowseMakeSelection } from "../js/browseFacetCounts.js";
 
 let cardDetailListenerReady = false;
+const BROWSE_INVENTORY_PAGE_SIZE = 1000;
+let browseEligibleInventoryPromise = null;
+let browseFacetRefreshGeneration = 0;
+let browseMakeSelectionGeneration = 0;
+async function getBrowseEligibleInventory(){
+  if(!browseEligibleInventoryPromise){
+    browseEligibleInventoryPromise = (async()=>{
+      const rows = [];
+      for(let start = 0;; start += BROWSE_INVENTORY_PAGE_SIZE){
+        const { data, error } = await supabase.from("vehicles").select("*")
+          .eq("status", "active").range(start, start + BROWSE_INVENTORY_PAGE_SIZE - 1);
+        if(error) throw error;
+        rows.push(...(data || []));
+        if(!data || data.length < BROWSE_INVENTORY_PAGE_SIZE) break;
+      }
+      return rows;
+    })().catch(error=>{ browseEligibleInventoryPromise = null; throw error; });
+  }
+  return browseEligibleInventoryPromise;
+}
+const browseText = value => String(value ?? "").trim();
+const browseExactKey = value => browseText(value);
+
 /* ==========================
 ðŸ”¥ NORMALIZATION HELPERS
 ========================== */
@@ -2842,6 +2864,10 @@ Price
       <span id="priceLive">R 0 - R 2 000 000</span>
     </div>
   </div>
+  <div class="flex justify-between text-[10px] text-slate-500 mb-2">
+    <span id="priceAvailability">Available range: --</span>
+    <span id="priceMatchCount">-- matching</span>
+  </div>
   <div class="premium-slider-shell">
     <div class="slider-track-base"></div>
     <div class="slider-track-fill" id="sliderFill"></div>
@@ -2979,6 +3005,7 @@ ${Array.from({length:26},(_,i)=>2025-i).map(year=>`<option value="${year}">${yea
 ${Array.from({length:26},(_,i)=>2025-i).map(year=>`<option value="${year}">${year}</option>`).join("")}
 </select>
 </div>
+<div id="yearAvailability" class="text-[10px] text-slate-500 mt-1"></div>
 </div>
 
 <!-- FUEL -->
@@ -3074,6 +3101,7 @@ Under 200 000 km
 </option>
 
 </select>
+<div id="mileageAvailability" class="text-[10px] text-slate-500 mt-1"></div>
 
 </div>
 
@@ -5067,14 +5095,15 @@ window.clearFilter = async function(key,value){
         .filter(v => String(v).toLowerCase() !== String(value).toLowerCase());
       filters.make = vals.join(",");
       if(!vals.length){
-        filters.model = "";
-        filters.variant = "";
+        filters = clearBrowseMakeSelection(filters);
         const model = document.getElementById("model");
         const variant = document.getElementById("variant");
         if(model){ model.innerHTML = '<option value="">All Models</option>'; model.value = ""; }
         if(variant){ variant.innerHTML = '<option value="">All Variants</option>'; variant.value = ""; }
       }
+      window.makePending = new Set(vals);
       updateMakeButtonLabel();
+      await updateBrowseMakeModelOptions(await getBrowseEligibleInventory(), structuredClone(filters));
 
     }
 
@@ -5252,8 +5281,15 @@ else if(key === "priceMax"){
 
 window.clearAllFilters = async function(){
 
+  sessionStorage.removeItem("browse");
+  history.replaceState({}, "", route("/browse"));
   reset();
   updateBodyTiles();
+  try {
+    await updateBrowseMakeModelOptions(await getBrowseEligibleInventory(), structuredClone(filters));
+  } catch(error) {
+    console.error("Browse reset facet refresh failed:", error);
+  }
 
   [
     "verifiedDealer",
@@ -5662,6 +5698,8 @@ window.addEventListener("popstate", async ()=>{
 
 async function init(){
 
+if(window.location.pathname !== route("/browse")) return;
+
 const saved = loadPageState("browse");
 
 if(
@@ -5692,7 +5730,6 @@ if(
   const ready = document.getElementById("results");
 
   if(!ready){
-    requestAnimationFrame(init);
     return;
   }
 
@@ -5976,6 +6013,8 @@ document
 });
 
 // ðŸ”¥ LOAD USER DATA FIRST
+if(window.location.pathname !== route("/browse") || !document.getElementById("results")) return;
+
 pendingUserDataPromise = Promise.all([
   loadAffordabilityProfile(),
   loadSaved()
@@ -6818,6 +6857,12 @@ history.replaceState(
 );
 
   reset();
+
+  try {
+    await updateBrowseMakeModelOptions(await getBrowseEligibleInventory(), structuredClone(filters));
+  } catch(error) {
+    console.error("Browse reset facet refresh failed:", error);
+  }
 
   renderActiveFilterChips();
 
@@ -7971,6 +8016,11 @@ maintenancePlanActive: false,
 interest: 10.25,
 sort: "latest"
 };
+window.makePending = new Set();
+browseFacetRefreshGeneration++;
+browseMakeSelectionGeneration++;
+window.browseMakeCounts = {};
+updateMakeButtonLabel();
   // ðŸ”¥ RESET UI
   document.querySelectorAll("input,select").forEach(el=>{
     if(el.type==="checkbox") el.checked=false;
@@ -8046,14 +8096,15 @@ async function fillMakes(){
   const dd = document.getElementById("makeDropdown");
   if(!dd) return;
 
-  let counts = {};
   try {
-    counts = await getVehicleMakeCounts({ scope: "public" }) || {};
+    const inventory = await getBrowseEligibleInventory();
+    window.browseMakeNames = [...new Set(inventory.map(v=>browseText(v.make)).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    await updateBrowseMakeModelOptions(inventory);
   } catch(e) {
-    counts = {};
+    console.error("Browse inventory options failed:", e);
+    window.browseMakeNames = [];
+    window.browseMakeCounts = {};
   }
-  window.browseMakeCounts = counts;
-  window.browseMakeNames = Object.keys(counts).sort((a,b)=>a.localeCompare(b));
 
   if(!window.makePending) window.makePending = new Set();
   if(filters.make){
@@ -8064,6 +8115,286 @@ async function fillMakes(){
 
   updateMakeButtonLabel();
 
+}
+
+function withoutBrowseFilter(source, key){
+  const clone = structuredClone(source);
+  if(Array.isArray(clone[key])) clone[key] = [];
+  else if(typeof clone[key] === "boolean") clone[key] = false;
+  else if(typeof clone[key] === "number") clone[key] = key === "priceMax" ? 2000000 : 0;
+  else clone[key] = "";
+  return clone;
+}
+
+async function getBrowseExactOptionCounts(kind, candidates, filterState){
+  const filterKey = kind;
+  const base = withoutBrowseFilter(filterState, filterKey);
+  const retainedExactKey = kind === "make" ? "model" : "make";
+  const retainedExactValues = String(base[retainedExactKey] || "").split(",").map(v=>v.trim()).filter(Boolean);
+  if(retainedExactValues.length) base[retainedExactKey] = "";
+  const candidateMap = new Map();
+  for(const candidate of candidates){
+    const label = browseText(candidate);
+    if(label && !candidateMap.has(browseExactKey(label))) candidateMap.set(browseExactKey(label), label);
+  }
+  const entries = await Promise.all([...candidateMap.values()].map(async value=>{
+    let query = supabase.from("vehicles").select("id", { count: "exact", head: true });
+    query = buildVehicleQuery(query, base).eq(kind, value);
+    if(retainedExactValues.length) query = query.in(retainedExactKey, retainedExactValues);
+    const { count, error } = await query;
+    if(error) throw error;
+    return [value, Number(count || 0)];
+  }));
+  return Object.fromEntries(entries);
+}
+
+async function updateBrowseMakeModelOptions(inventory, requestedFilters = filters){
+  const generation = ++browseFacetRefreshGeneration;
+  const filterState = structuredClone(requestedFilters);
+  const makes = [...new Set(inventory.map(v=>browseText(v.make)).filter(Boolean))];
+  const selectedMakeKeys = String(filterState.make || "").split(",").map(browseExactKey).filter(Boolean);
+  const models = [...new Set(inventory
+    .filter(v=>!selectedMakeKeys.length || selectedMakeKeys.includes(browseExactKey(v.make)))
+    .map(v=>browseText(v.model)).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+  const [makeCounts, modelCounts] = await Promise.all([
+    getBrowseExactOptionCounts("make", makes, filterState),
+    getBrowseExactOptionCounts("model", models, filterState)
+  ]);
+  if(generation !== browseFacetRefreshGeneration) return;
+  const selectedMakes = new Set(String(filterState.make || "").split(",").map(browseExactKey).filter(Boolean));
+  const selectedModels = new Set(String(filterState.model || "").split(",").map(browseExactKey).filter(Boolean));
+  window.browseMakeCounts = makeCounts;
+  window.browseMakeNames = makes.filter(m=>makeCounts[m] > 0 || selectedMakes.has(browseExactKey(m)))
+    .sort((a,b)=>a.localeCompare(b));
+
+  const model = document.getElementById("model");
+  if(model){
+    const current = String(filterState.model || "");
+    model.innerHTML = '<option value="">All Models</option>';
+    models.filter(m=>modelCounts[m] > 0 || selectedModels.has(browseExactKey(m))).forEach(name=>{
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = `${name} (${modelCounts[name] || 0})`;
+      option.dataset.label = name;
+      option.selected = browseExactKey(current) === browseExactKey(name);
+      model.appendChild(option);
+    });
+    if(current && !models.some(m=>browseExactKey(m) === browseExactKey(current))){
+      const option = document.createElement("option");
+      option.value = current;
+      option.textContent = `${current} (0)`;
+      option.dataset.label = current;
+      option.selected = true;
+      model.appendChild(option);
+    }
+    model.value = current;
+  }
+  await updateBrowseCategoricalOptions(inventory, filterState);
+  if(generation !== browseFacetRefreshGeneration) return;
+  updateBrowseRangeOptions(inventory, filterState);
+  if(!document.getElementById("makeDropdown")?.classList.contains("hidden")) renderMakeDropdown();
+}
+
+function updateBrowseRangeOptions(inventory, filterState){
+  const yearStats = getBrowseRangeAvailability(inventory, filterState, "year");
+  const years = Object.keys(yearStats?.optionCounts || {}).sort((a,b)=>Number(b)-Number(a));
+  const rangeSelectedYears = [String(filterState.yearFrom || ""), String(filterState.yearTo || "")].filter(Boolean);
+  for(const [id, placeholder, current] of [
+    ["yearFrom", "From", String(filterState.yearFrom || "")],
+    ["yearTo", "To", String(filterState.yearTo || "")]
+  ]){
+    const select = document.getElementById(id);
+    if(!select) continue;
+    const options = [...new Set([...years, ...rangeSelectedYears])].sort((a,b)=>Number(b)-Number(a));
+    select.innerHTML = "";
+    const first = document.createElement("option"); first.value = ""; first.textContent = placeholder; select.appendChild(first);
+    options.forEach(year=>{
+      const option = document.createElement("option");
+      option.value = year;
+      option.textContent = `${year} (${yearStats.optionCounts[year] || 0})`;
+      option.selected = year === current;
+      select.appendChild(option);
+    });
+    select.value = current;
+  }
+  const yearAvailability = document.getElementById("yearAvailability");
+  if(yearAvailability){
+    yearAvailability.textContent = yearStats.min == null
+      ? "No valid years in matching inventory"
+      : `Available years: ${yearStats.min}–${yearStats.max} · ${yearStats.matchingCount.toLocaleString()} matching vehicles`;
+  }
+
+  const mileageSelect = document.getElementById("mileage");
+  const mileageOptions = mileageSelect ? [...mileageSelect.options].map(option=>option.value).filter(Boolean) : [];
+  const mileageStats = getBrowseRangeAvailability(inventory, filterState, "mileage", mileageOptions);
+  if(mileageSelect){
+    const current = String(filterState.mileage || "");
+    for(const option of [...mileageSelect.options]){
+      if(!option.value) continue;
+      const value = option.value;
+      if(!option.dataset.label) option.dataset.label = option.textContent.replace(/\s*\(\d+\)\s*$/, "");
+      const count = mileageStats.optionCounts[value] || 0;
+      option.hidden = count === 0 && value !== current;
+      option.textContent = `${option.dataset.label} (${count})`;
+    }
+    if(current && ![...mileageSelect.options].some(option=>option.value === current)){
+      const option = document.createElement("option"); option.value = current;
+      option.dataset.label = `${current} km`;
+      option.textContent = `${option.dataset.label} (0)`; option.selected = true; mileageSelect.appendChild(option);
+    }
+    mileageSelect.value = current;
+  }
+  const mileageAvailability = document.getElementById("mileageAvailability");
+  if(mileageAvailability){
+    mileageAvailability.textContent = mileageStats.min == null
+      ? "No valid mileage in matching inventory"
+      : `Available mileage: ${mileageStats.min.toLocaleString()}–${mileageStats.max.toLocaleString()} km · ${mileageStats.matchingCount.toLocaleString()} matching vehicles`;
+  }
+
+  const priceStats = getBrowseRangeAvailability(inventory, filterState, "price");
+  const priceAvailability = document.getElementById("priceAvailability");
+  if(priceAvailability){
+    priceAvailability.textContent = priceStats.min == null
+      ? "No valid prices in matching inventory"
+      : `Available: R${priceStats.min.toLocaleString()}–R${priceStats.max.toLocaleString()}`;
+  }
+  const priceMatchCount = document.getElementById("priceMatchCount");
+  if(priceMatchCount) priceMatchCount.textContent = `${priceStats.matchingCount.toLocaleString()} matching vehicles`;
+}
+
+async function updateBrowseCategoricalOptions(inventory, filterState){
+  const definitions = getBrowseFacetDefinitions();
+  const inventorySeats = [...new Set(inventory.map(v=>Number(v.seats)).filter(v=>Number.isFinite(v) && v > 0))];
+  const inventoryDoors = [...new Set(inventory.map(v=>Number(v.doors)).filter(v=>Number.isFinite(v) && v > 0))];
+  const seatCandidates = [...new Set(inventorySeats.map(v=>v >= 9 ? "9+" : String(v)))];
+  const doorCandidates = inventoryDoors.map(String);
+  ensureBrowseCheckboxOptions("seats", seatCandidates);
+  ensureBrowseCheckboxOptions("doors", doorCandidates);
+  const candidateOverrides = {
+    condition: ["new", "pre-owned"], seller: ["private", "dealer"],
+    seats: seatCandidates, doors: doorCandidates
+  };
+  const countsByType = {};
+  for(const type of Object.keys(definitions)){
+    if(type === "make" || type === "model") continue;
+    countsByType[type] = getBrowseFacetCounts(inventory, filterState, type, candidateOverrides[type]);
+  }
+
+  const selectFacets = [
+    ["vehicleType", "vehicleType", "All Vehicle Types"], ["fuel", "fuel", "Fuel"],
+    ["trans", "trans", "Transmission"], ["drive", "drive", "Drive"],
+    ["motorcycleType", "motorcycleType", "Motorcycle Type"], ["colours", "colours", "Any Colour"],
+    ["commercialCategory", "commercialCategory", "All Categories"],
+    ["cabConfiguration", "cabConfiguration", "Cab Configuration"],
+    ["province", "province", "All Provinces"], ["city", "city", filterState.province ? "All Cities" : "Select Province First"]
+  ];
+  for(const [id, type, placeholder] of selectFacets){
+    const select = document.getElementById(id);
+    if(!select) continue;
+    const counts = countsByType[type] || {};
+    const current = String(filterState[type] || "");
+    const labels = new Map(Array.from(select.options).filter(o=>o.value).map(o=>[o.value, o.dataset.label || o.textContent.replace(/\s*\(\d+\)\s*$/, "")]));
+    const candidates = Object.keys(counts).filter(value=>counts[value] > 0 || value === current);
+    if(current && !candidates.includes(current)) candidates.push(current);
+    select.innerHTML = "";
+    const first = document.createElement("option");
+    first.value = ""; first.textContent = placeholder; select.appendChild(first);
+    candidates.sort((a,b)=>a.localeCompare(b)).forEach(value=>{
+      const option = document.createElement("option");
+      option.value = value;
+      option.dataset.label = labels.get(value) || value;
+      option.textContent = `${option.dataset.label} (${counts[value] || 0})`;
+      option.selected = value === current;
+      select.appendChild(option);
+    });
+    select.value = current;
+  }
+
+  const selectedBodies = new Set(String(filterState.body || "").split(",").map(v=>v.trim()).filter(Boolean));
+  const bodyCounts = countsByType.body || {};
+  const bodyContainer = document.getElementById("bodyTilesFull");
+  if(bodyContainer){
+    const existing = new Set(Array.from(bodyContainer.querySelectorAll(".body-tile")).map(tile=>tile.dataset.value));
+    for(const value of Object.keys(bodyCounts)) if(!existing.has(value)){
+      const tile = document.createElement("div");
+      tile.className = "body-tile h-11 rounded-xl border border-slate-200 bg-white px-3 text-center cursor-pointer transition-all hover:border-[#E48A2F] flex items-center justify-center";
+      tile.dataset.value = value;
+      tile.onclick = () => window.selectBody(value);
+      const label = document.createElement("div"); label.className = "body-tile-label text-sm font-medium whitespace-nowrap";
+      tile.appendChild(label); bodyContainer.appendChild(tile);
+    }
+    bodyContainer.querySelectorAll(".body-tile").forEach(tile=>{
+      const value = tile.dataset.value;
+      const count = bodyCounts[value] || 0;
+      const selected = selectedBodies.has(value);
+      tile.hidden = count === 0 && !selected;
+      const label = tile.querySelector(".body-tile-label");
+      if(label) label.textContent = `${value} (${count})`;
+      tile.style.opacity = count === 0 ? "0.4" : "1";
+      tile.style.pointerEvents = count === 0 && !selected ? "none" : "auto";
+    });
+  }
+
+  for(const [type, selector, getValue] of [
+    ["condition", ".condition-btn", btn=>btn.dataset.condition],
+    ["seller", ".seller-tile", btn=>btn.dataset.value]
+  ]){
+    document.querySelectorAll(selector).forEach(btn=>{
+      const value = getValue(btn);
+      if(!value) return;
+      const count = countsByType[type]?.[value] || 0;
+      const selected = String(filterState[type] || "") === value;
+      btn.hidden = count === 0 && !selected;
+      let badge = btn.querySelector(".browse-facet-count");
+      if(!badge){ badge = document.createElement("span"); badge.className = "browse-facet-count ml-1 text-xs text-slate-500"; btn.appendChild(badge); }
+      badge.textContent = `(${count})`;
+    });
+  }
+
+  for(const type of ["seats", "doors"]){
+    const counts = countsByType[type] || {};
+    document.querySelectorAll(`[data-filter="${type}"]`).forEach(input=>{
+      const value = String(input.value);
+      const count = counts[value] || 0;
+      const selected = input.checked || listFilterSelection(filterState[type]).includes(value);
+      const label = input.closest("label");
+      if(!label) return;
+      label.hidden = count === 0 && !selected;
+      let badge = label.querySelector(".browse-facet-count");
+      if(!badge){ badge = document.createElement("span"); badge.className = "browse-facet-count ml-1 text-xs text-slate-500"; label.appendChild(badge); }
+      badge.textContent = `(${count})`;
+    });
+  }
+}
+
+function listFilterSelection(value){ return (Array.isArray(value) ? value : []).map(String); }
+
+function ensureBrowseCheckboxOptions(type, values){
+  const existingInputs = [...document.querySelectorAll(`[data-filter="${type}"]`)];
+  const group = existingInputs[0]?.closest("label")?.parentElement;
+  if(!group) return;
+  const existing = new Set(existingInputs.map(input=>String(input.value)));
+  for(const value of values){
+    if(existing.has(String(value))) continue;
+    const label = document.createElement("label");
+    label.className = "flex items-center justify-center h-11 rounded-xl border border-slate-200 bg-white cursor-pointer text-sm font-medium";
+    const input = document.createElement("input");
+    input.type = "checkbox"; input.value = String(value); input.dataset.filter = type; input.className = "hidden";
+    const text = document.createTextNode(String(value));
+    input.addEventListener("change", ()=>{
+      document.querySelectorAll(`[data-filter="${type}"]`).forEach(other=>{
+        if(other !== input){ other.checked = false; other.parentElement.classList.remove("border-[#E48A2F]", "bg-[#E48A2F]/10"); }
+      });
+      label.classList.toggle("border-[#E48A2F]", input.checked);
+      label.classList.toggle("bg-[#E48A2F]/10", input.checked);
+      filters[type] = input.checked ? [type === "seats" && value === "9+" ? "9+" : parseInt(value, 10)] : [];
+      updateResultsCount();
+      clearTimeout(window[`__${type}Timer`]);
+      window[`__${type}Timer`] = setTimeout(()=>trigger(), 150);
+    });
+    label.append(input, text);
+    group.appendChild(label);
+  }
 }
 
 function injectBrowseMakeStyles(){
@@ -8222,12 +8553,8 @@ function renderMakeDropdown(){
   resetBtn.className = "hfc-clear";
   resetBtn.onclick = function(e){
     if(e) e.preventDefault();
-    try {
-      window.makePending = new Set();
-      renderList();
-    } catch(err){
-      console.error("Browse make reset failed", err);
-    }
+    window.makePending = new Set();
+    applyBrowseMakeSelection().then(()=>closeMakeDropdown()).catch(err=>console.error("Browse make reset failed", err));
     return false;
   };
   const applyBtn = document.createElement("button");
@@ -8252,34 +8579,31 @@ function renderMakeDropdown(){
 }
 
 async function applyBrowseMakeSelection(){
+  const selectionGeneration = ++browseMakeSelectionGeneration;
+  browseFacetRefreshGeneration++;
   const vals = [...(window.makePending || new Set())];
-  filters.make = vals.join(",");
+  if(!vals.length) filters = clearBrowseMakeSelection(filters);
+  else filters.make = vals.join(",");
   const modelEl = document.getElementById("model");
   const currentModel = modelEl ? modelEl.value : (filters.model || "");
-  if(vals.length){
-    const modelSets = await Promise.all(vals.map(m => memoGetModels(m).catch(()=>[])));
-    const validModels = [...new Set(modelSets.flat())];
-    if(currentModel && !validModels.includes(currentModel)){
-      filters.model = "";
-      if(modelEl) modelEl.value = "";
-    } else {
-      filters.model = currentModel || filters.model || "";
-    }
-    if(modelEl){
-      modelEl.innerHTML = '<option value="">All Models</option>';
-      validModels.forEach(x=>{
-        const o = document.createElement("option");
-        o.value = x; o.textContent = x;
-        if(x === filters.model) o.selected = true;
-        modelEl.appendChild(o);
-      });
-    }
-  } else {
-    filters.model = currentModel || filters.model || "";
+  if(!vals.length){
+    if(modelEl) modelEl.value = "";
+    const variantEl = document.getElementById("variant");
+    if(variantEl){ variantEl.innerHTML = '<option value="">All Variants</option>'; variantEl.value = ""; }
   }
+  const inventory = await getBrowseEligibleInventory();
+  if(selectionGeneration !== browseMakeSelectionGeneration) return;
+  const makeKeys = vals.map(browseExactKey);
+  const validModels = [...new Set(inventory.filter(v=>!makeKeys.length || makeKeys.includes(browseExactKey(v.make)))
+    .map(v=>browseText(v.model)).filter(Boolean))];
+  if(currentModel && !validModels.some(m=>browseExactKey(m) === browseExactKey(currentModel))){
+    filters.model = "";
+    if(modelEl) modelEl.value = "";
+  } else filters.model = currentModel || filters.model || "";
   lastAppliedIntentParsedFor = filters.q || lastAppliedIntentParsedFor;
   updateMakeButtonLabel();
   updateVehicleSummary();
+  await updateBrowseMakeModelOptions(inventory, structuredClone(filters));
   await trigger();
 }
 
@@ -8414,30 +8738,11 @@ async function fillProvinces(){
 
 async function fillModels(){
 
-  const make = filters.make ? String(filters.make).split(",")[0].trim() : "";
   const model = document.getElementById("model");
 
   if(!model) return;
-
-  model.innerHTML =
-  `<option value="">All Models</option>`;
-
-  if(!make) return;
-
-  const models =
-  await memoGetModels(make);
-
-  models.forEach(x=>{
-
-    const o =
-    document.createElement("option");
-
-    o.value = x;
-    o.textContent = x;
-
-    model.appendChild(o);
-
-  });
+  try { await updateBrowseMakeModelOptions(await getBrowseEligibleInventory()); }
+  catch(error) { console.error("Browse model options failed:", error); }
 
 }
 
@@ -9027,6 +9332,8 @@ function toggleSections(){
 }
 
 async function load(){
+
+  if(window.location.pathname !== route("/browse") || !document.getElementById("results")) return;
 
   const requestToken = ++currentRequestToken;
 
@@ -9696,305 +10003,55 @@ async function updateFilterCounts(){
 
   syncFiltersFromUI();
 
-  function countMap(data, field){
-  const map = {};
-  data.forEach(v=>{
-    const val = v[field];
-    if(!val) return;
-    map[val] = (map[val] || 0) + 1;
-  });
-  return map;
-}
+  const requestGeneration = ++browseFacetRefreshGeneration;
+  const filterState = structuredClone(filters);
+  let inventory;
+  try {
+    inventory = await getBrowseEligibleInventory();
+  } catch(error) {
+    console.error("Browse inventory facet load failed:", error);
+    return;
+  }
+  if(requestGeneration !== browseFacetRefreshGeneration) return;
+  const facetRefresh = updateBrowseMakeModelOptions(inventory, filterState);
+  const refreshGeneration = browseFacetRefreshGeneration;
+  await facetRefresh;
+  if(refreshGeneration !== browseFacetRefreshGeneration) return;
 
-function countArrayField(data, field){
-  const map = {};
-  data.forEach(v=>{
-    const arr = v[field];
-    if(!Array.isArray(arr)) return;
-    arr.forEach(val=>{
-      map[val] = (map[val] || 0) + 1;
+  // Preserve the existing Phase 4 feature-count behavior. Other facets are
+  // rendered only by the complete-inventory contextual facet engine above.
+  const withoutFeatures = structuredClone(filterState);
+  withoutFeatures.features = [];
+  const featureQuery = buildVehicleQuery(
+    supabase.from("vehicles").select("features"),
+    withoutFeatures
+  );
+  const { data: featureRows, error } = await featureQuery;
+  if(error){
+    console.error("Feature count error:", error);
+    return;
+  }
+  if(refreshGeneration !== browseFacetRefreshGeneration) return;
+  const featureCounts = {};
+  (featureRows || []).forEach(row=>{
+    if(!Array.isArray(row.features)) return;
+    row.features.forEach(value=>{
+      if(!value) return;
+      featureCounts[value] = (featureCounts[value] || 0) + 1;
     });
   });
-  return map;
-}
-
-  const baseFilters = structuredClone(filters);
-
-  /* ========================== */
-  /* ðŸ”¥ HELPER: BUILD WITHOUT KEY */
-  /* ========================== */
-
-  function buildWithout(key){
-
-    const clone = structuredClone(baseFilters);
-
-    if(Array.isArray(clone[key])){
-      clone[key] = [];
-    }
-    else if(typeof clone[key] === "boolean"){
-      clone[key] = false;
-    }
-    else if(typeof clone[key] === "number"){
-
-      switch(key){
-
-        case "priceMin":
-          clone[key] = 0;
-          break;
-
-        case "priceMax":
-          clone[key] = 2000000;
-          break;
-
-        default:
-          clone[key] = 0;
-
-      }
-
-    }
-    else{
-      clone[key] = "";
-    }
-
-    return clone;
-
-  }
-
-  /* ========================== */
-
-  function applyCounts(id, map){
-
-  const select = document.getElementById(id);
-  if(!select) return;
-
-  Array.from(select.options).forEach(opt=>{
-
-    if(!opt.value) return;
-
-    if(!opt.dataset.label){
-      opt.dataset.label = opt.textContent.replace(/\s*\(\d+\)\s*$/, "");
-    }
-
-    opt.textContent = opt.dataset.label;
-
+  document.querySelectorAll('[data-filter="features"]').forEach(input=>{
+    const count = featureCounts[input.value] || 0;
+    const label = input.closest("label");
+    if(!label) return;
+    const hasCount = Object.prototype.hasOwnProperty.call(featureCounts, input.value);
+    const unavailable = hasCount && count === 0;
+    label.style.opacity = unavailable ? "0.45" : "1";
+    label.style.pointerEvents = unavailable ? "none" : "";
+    label.title = unavailable ? "No vehicles match this filter" : "";
+    const badge = label.querySelector(".feature-count");
+    if(badge) badge.textContent = hasCount ? `(${count})` : "";
   });
-}
-
-function buildWithout(key){
-
-  const clone = structuredClone(baseFilters);
-
-  if(Array.isArray(clone[key])){
-
-    clone[key] = [];
-
-  }else if(typeof clone[key] === "boolean"){
-
-    clone[key] = false;
-
-  }else if(typeof clone[key] === "number"){
-
-    switch(key){
-
-      case "priceMin":
-        clone[key] = 0;
-        break;
-
-      case "priceMax":
-        clone[key] = 2000000;
-        break;
-
-      default:
-        clone[key] = 0;
-
-    }
-
-  }else{
-
-    clone[key] = "";
-
-  }
-
-  let query = supabase
-    .from("vehicles")
-    .select(`
-      fuel_type,
-      body_type,
-      transmission,
-      drive_type,
-      seller_type,
-      condition,
-      seats,
-      features
-    `);
-
-  return buildVehicleQuery(query, clone);
-}
-
-function applyCheckboxCounts(type, map){
-
-  document
-  .querySelectorAll(`[data-filter="${type}"]`)
-  .forEach(cb=>{
-
-    const val = cb.value;
-    const label = cb.parentElement;
-
-    if(!label.dataset.label){
-      label.dataset.label = val;
-    }
-
-    const hasCount =
-      Object.prototype.hasOwnProperty.call(
-        map,
-        val
-      );
-
-    const count =
-      hasCount
-        ? map[val]
-        : null;
-
-    const unavailable =
-      hasCount &&
-      count === 0;
-
-    label.style.opacity =
-      unavailable ? "0.45" : "1";
-
-    label.style.pointerEvents =
-      unavailable ? "none" : "";
-
-    if(unavailable){
-
-      label.title =
-        "No vehicles match this filter";
-
-    }else{
-
-      label.title = "";
-
-    }
-
-    const badge =
-      label.querySelector(".feature-count");
-
-    if(badge){
-
-      if(hasCount){
-
-        badge.textContent =
-          `(${count})`;
-
-      }else{
-
-        badge.textContent = "";
-
-      }
-
-    }
-
-  });
-
-}
-const queries = [
-  buildWithout("fuel"),
-  buildWithout("body"),
-  buildWithout("trans"),
-  buildWithout("drive"),
-  buildWithout("seller"),
-  buildWithout("condition"),
-  buildWithout("seats"),
-  buildWithout("features")
-];
-
-let results;
-
-try {
-results = await Promise.all(queries);
-} catch (err) {
-  console.error("Filter count error:", err);
-  return; // ðŸ”¥ prevent crash
-}
-
-const [
-  fuelRes,
-  bodyRes,
-  transRes,
-  driveRes,
-  sellerRes,
-  conditionRes,
-  seatsRes,
-  featuresRes
-] = results;
-
-const fuelData = fuelRes?.data || [];
-
-const bodyData = bodyRes?.data || [];
-const transData = transRes?.data || [];
-const driveData = driveRes?.data || [];
-const sellerData = sellerRes?.data || [];
-const conditionData = conditionRes?.data || [];
-const seatsData = seatsRes?.data || [];
-const featuresData = featuresRes?.data || [];
-
-/* APPLY COUNTS */
-const fuelCounts = {};
-
-fuelData.forEach(v => {
-
-  let label = String(v.fuel_type || "").trim();
-
-  if(!label) return;
-
-  const lower = label.toLowerCase();
-
-  if(
-    lower.includes("electric") ||
-    lower.includes("ev") ||
-    lower.includes("bev") ||
-    lower.includes("battery electric")
-  ){
-    label = "Electric";
-  }
-
-  fuelCounts[label] = (fuelCounts[label] || 0) + 1;
-
-});
-
-const visibleVehicleCount = fuelData.length;
-
-Object.keys(fuelCounts).forEach(key=>{
-  fuelCounts[key] = Math.min(fuelCounts[key], visibleVehicleCount);
-});
-
-applyCounts("fuel", fuelCounts);
-applyCounts("trans", countMap(transData, "transmission"));
-applyCounts("drive", countMap(driveData, "drive_type"));
-applyCounts("seller", countMap(sellerData, "seller_type"));
-applyCounts("condition", countMap(conditionData, "condition"));
-
-applyCheckboxCounts("seats", countMap(seatsData, "seats"));
-applyCheckboxCounts("features", countArrayField(featuresData, "features"));
-
-toggleOptions(
-  "fuel",
-  [...new Set(fuelData.map(v => String(v.fuel_type || "").trim()))]
-);
-
-toggleOptions(
-  "trans",
-  [...new Set(transData.map(v => String(v.transmission || "").trim()))]
-);
-
-toggleOptions(
-  "drive",
-  [...new Set(driveData.map(v => String(v.drive_type || "").trim()))]
-);
-
-let __browseBodyCounts = {};
-try { __browseBodyCounts = await getVehicleBodyCounts({ scope: "public" }) || {}; } catch(e){ __browseBodyCounts = countMap(bodyData, "body_type"); }
-updateBodyTileCounts(__browseBodyCounts);
 }
 
 async function updateDynamicFilters(){
@@ -11511,43 +11568,6 @@ const selectedVals = String(filters.body || "").split(",").map(v=>v.trim().toLow
   });
 
 }
-function updateBodyTileCounts(map){
-
-  document.querySelectorAll(".body-tile").forEach(tile=>{
-
-    const val = tile.dataset.value;
-
-    const normalizedVal = String(val || "").trim().toLowerCase();
-    const aliases = {
-      "convertible": "cabriolet / convertible",
-      "wagon": "station wagon",
-      "estate": "station wagon"
-    };
-    const lookupVal = aliases[normalizedVal] || normalizedVal;
-
-    let count = 0;
-    for (const k of Object.keys(map || {})) {
-      if (String(k || "").trim().toLowerCase() === lookupVal) {
-        count = map[k] || 0;
-        break;
-      }
-    }
-
-    /* ðŸ”¥ SHOW LABEL ONLY */
-    const labelEl = tile.querySelector(".body-tile-label");
-    if (labelEl) {
-      labelEl.textContent = val + " (" + count + ")";
-    } else {
-      tile.textContent = val + " (" + count + ")";
-    }
-
-    /* ðŸ”¥ DISABLE IF ZERO */
-    tile.style.opacity = count === 0 ? "0.4" : "1";
-    tile.style.pointerEvents = count === 0 ? "none" : "auto";
-
-  });
-}
-
 /* ==========================
 ðŸ”¥ IMPRESSION TRACKING
 ========================== */

@@ -167,7 +167,6 @@ to-white
 @media (max-width:767px){
 
   /* Slightly shorter featured spotlight image keeps more above the fold. */
-  #featuredShowcase .featured-spotlight-card > div:first-child{ height:160px !important; }
 
   /* Tighter row rhythm so more useful content is visible. */
   .home-browse-section{ margin-top:0 !important; padding-bottom:2px !important; }
@@ -226,22 +225,36 @@ to-white
 }
 
 /* ---------- SEARCH — one row + horizontally scrollable chips ---------- */
+.home-search-wrap #homeFilterCapsules{
+  display:flex !important;
+  flex-wrap:nowrap !important;
+  overflow:visible !important;
+  max-width:100% !important;
+  min-width:0 !important;
+}
+.home-search-wrap #homeFilterCapsules .home-filter-capsule-rail{
+  flex:1 1 0% !important;
+  min-width:0 !important;
+  overflow-x:auto !important;
+  overflow-y:hidden !important;
+  -webkit-overflow-scrolling:touch !important;
+  scrollbar-width:none !important;
+}
+.home-search-wrap #homeFilterCapsules .home-filter-capsule-rail::-webkit-scrollbar{display:none !important}
+.home-search-wrap #homeFilterCapsules .home-filter-capsule-rail .hfc-btn{
+  flex:0 0 auto !important;
+  white-space:nowrap !important;
+}
+.home-search-wrap #homeFilterCapsules #hfcViewMore{
+  flex:0 0 auto !important;
+  gap:4px !important;
+  padding-left:9px !important;
+  padding-right:9px !important;
+  white-space:nowrap !important;
+}
+
 @media (max-width:1024px){
-  .home-search-wrap #homeFilterCapsules{
-    flex-wrap:nowrap !important;
-    overflow-x:auto !important;
-    -webkit-overflow-scrolling:touch !important;
-    scrollbar-width:none !important;
-    padding-bottom:2px !important;
-    margin-top:8px !important;
-  }
-  .home-search-wrap #homeFilterCapsules::-webkit-scrollbar{ display:none !important; }
-  .home-search-wrap #homeFilterCapsules .hfc-btn{ flex:0 0 auto !important; }
-  .home-search-wrap #homeFilterCapsules .hfc-view-btn,
-  .home-search-wrap #homeFilterCapsules #hfcViewMore{
-    flex:0 0 auto !important;
-    white-space:nowrap !important;
-  }
+  .home-search-wrap #homeFilterCapsules{padding-bottom:2px !important;margin-top:8px !important}
 }
 
 /* ---------- BROWSE BY BRANDS — compact tiles, less whitespace ---------- */
@@ -291,19 +304,18 @@ to-white
     box-shadow:0 4px 16px rgba(15,23,42,0.05) !important;
   }
 
-  /* Controlled, reserved image area — never too tall, never shifts.
-     object-fit: contain — the COMPLETE vehicle is visible, centered,
-     never cropped or distorted, on a clean white panel. */
+  /* Full-bleed image area keeps a consistent ratio without padded gutters. */
   #featuredShowcase .featured-spotlight-card > div:first-child{
-    height:165px !important;
+    height:auto !important;
     width:100% !important;
-    aspect-ratio:auto !important;
-    background:#ffffff !important;
-    padding:8px !important;
+    aspect-ratio:16 / 9 !important;
+    background:#eff6ff !important;
+    padding:0 !important;
     box-sizing:border-box !important;
   }
   #featuredShowcase .featured-spotlight-card > div:first-child img{
-    object-fit:contain !important;
+    object-fit:cover !important;
+    object-position:center center !important;
     width:100% !important;
     height:100% !important;
   }
@@ -363,7 +375,7 @@ to-white
   /* Primary View + secondary controls: comfortable, not cramped.
      View spans the full width; Save + Compare sit in a row below. */
   #featuredShowcase .huafa-featured-slide-body .grid{
-    grid-template-columns:auto auto !important;
+    grid-template-columns:repeat(2,minmax(0,1fr)) !important;
     gap:12px !important;
     margin-top:12px !important;
   }
@@ -376,18 +388,52 @@ to-white
   }
   #featuredShowcase button[data-home-save],
   #featuredShowcase label:has(> input[data-compare]){
-    width:44px !important;
+    width:100% !important;
+    min-width:0 !important;
     height:44px !important;
     border-radius:12px !important;
     flex-shrink:0 !important;
+    gap:6px !important;
+    padding:0 8px !important;
+    white-space:nowrap !important;
   }
   #featuredShowcase button[data-home-save] svg{
-    width:22px !important;
-    height:22px !important;
+    width:18px !important;
+    height:18px !important;
   }
   #featuredShowcase label:has(> input[data-compare]) svg{
-    width:22px !important;
-    height:22px !important;
+    width:18px !important;
+    height:18px !important;
+  }
+}
+
+/* ---------- TABLET image presentation ---------- */
+@media (min-width:768px) and (max-width:1023px){
+  #featuredShowcase .featured-spotlight-card > div:first-child{
+    height:auto !important;
+    width:100% !important;
+    aspect-ratio:16 / 9 !important;
+    background:#eff6ff !important;
+    padding:0 !important;
+    box-sizing:border-box !important;
+  }
+  #featuredShowcase .featured-spotlight-card > div:first-child img{
+    object-fit:cover !important;
+    object-position:center center !important;
+    width:100% !important;
+    height:100% !important;
+  }
+}
+
+/* Desktop image panel remains beside the vehicle details, with no gutters. */
+@media (min-width:1024px){
+  #featuredShowcase .featured-spotlight-card > div:first-child{
+    padding:0 !important;
+    background:#eff6ff !important;
+  }
+  #featuredShowcase .featured-spotlight-card > div:first-child img{
+    object-fit:cover !important;
+    object-position:center center !important;
   }
 }
 
@@ -480,6 +526,218 @@ to-white
     transform:translateY(-2px) !important;
     box-shadow:0 10px 22px rgba(15,23,42,0.08) !important;
   }
+}
+
+/* ============================================================
+   PHASE 1 — RESPONSIVE HERO + SEARCH FOUNDATION
+   Scoped to the homepage. Keeps the existing desktop composition
+   and search/filter behavior intact.
+   ============================================================ */
+@media (max-width:1024px){
+  .home-hero-left{ min-width:0 !important; }
+  .home-hero-left h1{
+    max-width:16ch !important;
+    font-size:clamp(1.75rem, 7.2vw, 2.5rem) !important;
+    line-height:1.08 !important;
+    letter-spacing:-0.04em !important;
+    overflow-wrap:normal !important;
+    text-wrap:balance;
+  }
+  .home-hero-left p{
+    max-width:48ch !important;
+    font-size:clamp(13px, 1.7vw, 15px) !important;
+    line-height:1.5 !important;
+  }
+  .home-hero-media{
+    height:clamp(144px, 38vw, 240px) !important;
+    min-height:0 !important;
+    max-height:none !important;
+  }
+  .home-hero-image{
+    width:100% !important;
+    height:100% !important;
+    object-fit:cover !important;
+    object-position:center 58% !important;
+  }
+  .home-search-wrap{
+    width:100% !important;
+    max-width:860px !important;
+    margin:12px auto 0 !important;
+    padding:0 clamp(12px, 3.2vw, 24px) !important;
+  }
+  .home-search-wrap > .bg-white{ overflow:visible !important; }
+}
+
+/* Keep the search field and action in one reliable row, including
+   320px screens. Chips remain the existing horizontally scrolling row. */
+@media (max-width:767px){
+  .home-search-wrap > .bg-white > div:first-child{ padding:5px !important; }
+  .home-search-wrap > .bg-white > div:first-child > div > .flex.items-stretch{
+    display:flex !important;
+    flex-wrap:nowrap !important;
+    align-items:center !important;
+    min-width:0 !important;
+    gap:6px !important;
+  }
+  .home-search-wrap .flex-1.flex.flex-wrap.items-center{ flex-wrap:nowrap !important; min-width:0 !important; }
+  .home-search-wrap #q{
+    flex:1 1 0% !important;
+    width:0 !important;
+    min-width:0 !important;
+    height:48px !important;
+    padding:0 6px !important;
+    font-size:clamp(12px, 3.6vw, 14px) !important;
+  }
+  .home-search-wrap #go{
+    flex:0 0 50px !important;
+    width:50px !important;
+    min-width:50px !important;
+    height:48px !important;
+    margin:0 !important;
+    padding:0 !important;
+    border-radius:9px !important;
+    font-size:0 !important;
+  }
+  .home-search-wrap #suggestions{ max-width:100% !important; }
+  .home-hero-left{ padding:18px 16px 8px !important; }
+  .home-hero-left p{ margin-top:7px !important; }
+}
+
+/* ============================================================
+   PHASE 3 — ACTION CARDS + BRANDS CAROUSEL PRESENTATION
+   Scoped to these two homepage modules only.
+   ============================================================ */
+.home-quick-actions{ gap:8px !important; padding:10px 12px !important; }
+.home-quick-actions > .home-action-card{
+  box-sizing:border-box !important;
+  min-width:0 !important;
+  min-height:64px !important;
+  height:auto !important;
+  padding:10px !important;
+  border:1px solid #e2e8f0 !important;
+  border-radius:12px !important;
+  background:#fff !important;
+  box-shadow:0 2px 8px rgba(15,23,42,.045) !important;
+  text-align:center !important;
+  cursor:pointer !important;
+}
+.home-quick-actions > .home-action-card > span{
+  max-width:100% !important;
+  font-size:clamp(11px,1.2vw,13px) !important;
+  line-height:1.3 !important;
+  font-weight:700 !important;
+  text-wrap:balance;
+  white-space:normal !important;
+  overflow-wrap:normal !important;
+  word-break:normal !important;
+  hyphens:none !important;
+}
+.home-quick-actions > .home-action-card > span::after{ display:none !important; }
+.home-quick-actions > .home-action-primary{ background:#E48A2F !important; border-color:#E48A2F !important; box-shadow:0 4px 12px rgba(228,138,47,.18) !important; }
+.home-quick-actions > .home-action-primary > span{ color:#fff !important; }
+.home-quick-actions > .home-action-secondary{ background:#eef3f9 !important; border-color:#d7e1ee !important; }
+.home-quick-actions > .home-action-secondary > span{ color:#0A192F !important; }
+.home-quick-actions > .home-action-supporting > span{ color:#0A192F !important; }
+.home-quick-actions > .home-action-card:hover{ transform:translateY(-1px); border-color:#E48A2F !important; }
+.home-quick-actions > .home-action-primary:hover{ background:#d9781f !important; }
+.home-quick-actions > .home-action-secondary:hover{ background:#e5edf7 !important; }
+.home-quick-actions > .home-action-supporting:hover{ background:#f8fafc !important; }
+
+.home-browse-section #brandsPanel{ min-width:0 !important; }
+.home-browse-section #brandsPanel > div:first-child{
+  grid-template-columns:44px minmax(0,1fr) 44px !important;
+  gap:8px !important;
+}
+.home-browse-section #brandPrev,
+.home-browse-section #brandNext{
+  display:grid !important;
+  place-items:center !important;
+  width:44px !important;
+  min-width:44px !important;
+  height:44px !important;
+  border-radius:11px !important;
+  color:#0A192F !important;
+  box-shadow:0 1px 4px rgba(15,23,42,.05) !important;
+  font-size:16px !important;
+  line-height:1 !important;
+}
+.home-browse-section #brandPrev:disabled,
+.home-browse-section #brandNext:disabled{ opacity:.42; cursor:not-allowed; }
+.home-browse-section #brandPrev:focus-visible,
+.home-browse-section #brandNext:focus-visible{ outline:3px solid rgba(228,138,47,.38); outline-offset:2px; }
+.home-browse-section .carousel-clip{ min-width:0 !important; touch-action:pan-y; }
+.home-browse-section #brandCarousel{ width:100% !important; gap:8px !important; will-change:transform; }
+.home-browse-section #brandCarousel > div{
+  box-sizing:border-box !important;
+  flex:0 0 calc((100% - 32px) / 5) !important;
+  width:calc((100% - 32px) / 5) !important;
+  min-width:0 !important;
+  height:102px !important;
+  padding:7px !important;
+  border-radius:10px !important;
+  box-shadow:0 1px 6px rgba(15,23,42,.045) !important;
+}
+.home-browse-section #brandCarousel > div > .relative.z-10{
+  width:100% !important;
+  max-width:96px !important;
+  height:48px !important;
+  flex:none !important;
+}
+.home-browse-section #brandCarousel img{ width:100% !important; height:100% !important; object-fit:contain !important; }
+.home-browse-section #brandCarousel h3{
+  height:26px !important;
+  min-height:26px !important;
+  max-height:26px !important;
+  margin-top:2px !important;
+  overflow:hidden !important;
+  display:-webkit-box !important;
+  -webkit-box-orient:vertical !important;
+  -webkit-line-clamp:2 !important;
+  font-size:11px !important;
+  line-height:1.15 !important;
+  text-wrap:balance;
+}
+.home-browse-section #brandPagination{ gap:3px !important; align-items:center !important; margin-top:2px !important; }
+.home-browse-section #brandPagination .brand-page-dot{
+  width:18px;
+  height:18px;
+  min-width:18px;
+  display:grid;
+  place-items:center;
+  padding:0;
+  border:0;
+  border-radius:999px;
+  background:transparent;
+  cursor:pointer;
+}
+.home-browse-section #brandPagination .brand-page-dot:focus-visible{ outline:2px solid #E48A2F; outline-offset:1px; }
+.home-browse-section #brandPagination .brand-page-dot span{ width:7px; height:7px; border-radius:999px; background:#cbd5e1; transition:all .2s ease; }
+.home-browse-section #brandPagination .brand-page-dot[aria-current="true"] span{ width:18px; background:#E48A2F; }
+@media (max-width:767px){
+  .home-quick-actions{ grid-template-columns:repeat(2,minmax(0,1fr)) !important; gap:8px !important; padding:10px !important; }
+  .home-quick-actions > .home-action-card{ min-height:62px !important; padding:8px !important; }
+  .home-quick-actions > .home-action-card > span{ font-size:11px !important; }
+  .home-browse-section > .home-sec-head{ margin-bottom:10px !important; }
+  .home-browse-section{ padding-bottom:8px !important; }
+  .home-browse-section #brandsPanel > div:first-child{ display:block !important; }
+  .home-browse-section #brandPrev,
+  .home-browse-section #brandNext{ display:none !important; }
+  .home-browse-section #brandCarousel > div{ height:96px !important; padding:6px !important; }
+  .home-browse-section #brandCarousel > div > .relative.z-10{ max-width:88px !important; height:42px !important; }
+}
+@media (max-width:599px){
+  .home-browse-section #brandCarousel > div{ flex-basis:calc((100% - 16px) / 3) !important; width:calc((100% - 16px) / 3) !important; }
+}
+@media (min-width:600px) and (max-width:1023px){
+  .home-browse-section #brandCarousel > div{ flex-basis:calc((100% - 24px) / 4) !important; width:calc((100% - 24px) / 4) !important; }
+}
+@media (min-width:1280px){
+  .home-browse-section #brandCarousel > div{ flex-basis:calc((100% - 40px) / 6) !important; width:calc((100% - 40px) / 6) !important; }
+}
+@media (max-width:359px){
+  .home-quick-actions{ grid-template-columns:1fr !important; }
+  .home-quick-actions > .home-action-card{ min-height:48px !important; padding:8px 12px !important; }
+  .home-quick-actions > .home-action-card > span{ font-size:12px !important; }
 }
 </style>
 
@@ -631,6 +889,8 @@ bg-white
 <div
 onclick="navigate('/browse')"
 class="
+home-action-card
+home-action-primary
 group
 h-[58px]
 cursor-pointer
@@ -668,6 +928,8 @@ Browse Vehicles
 <div
 onclick="navigate('/helpufin')"
 class="
+home-action-card
+home-action-supporting
 group
 h-[58px]
 cursor-pointer
@@ -705,6 +967,8 @@ Helpufin - Find Your Vehicle
 <div
 onclick="navigate('/sell/private')"
 class="
+home-action-card
+home-action-secondary
 group
 h-[58px]
 cursor-pointer
@@ -742,6 +1006,8 @@ Sell Your Vehicle
 <div
 onclick="navigate('/sell/dealer')"
 class="
+home-action-card
+home-action-supporting
 group
 h-[58px]
 cursor-pointer
@@ -837,85 +1103,13 @@ Explore inventory from South Africa's most trusted automotive manufacturers.
 </p>
 </div>
 
-<div class="
-bg-white
-rounded-[14px]
-border
-border-slate-200
-overflow-hidden
-">
-
-<div class="
-home-browse-grid
-grid
-grid-cols-[220px_1fr]
-items-stretch
-">
-
-<!-- LEFT PANEL -->
-
-<div class="
-home-browse-left
-px-5
-py-3
-border-r
-border-slate-100
-flex
-flex-col
-justify-center
-">
-
-<div class="
-flex
-gap-4
-items-end
-">
-
-<button
-id="browseBrandsTab"
-class="
-text-[#E48A2F]
-font-bold
-text-[13px]
-border-b-2
-border-[#E48A2F]
-pb-1.5
-"
->
-Browse By Brands
-</button>
-
-</div>
-
-</div>
-
-<!-- RIGHT PANEL -->
-
-<div class="
-relative
-pl-[14px]
-pr-[14px]
-py-0
-flex
-flex-col
-justify-center
-">
-
-<div
-id="brandsPanel"
-class="w-full"
->
-
-<div class="
-grid
-grid-cols-[34px_1fr_34px]
-items-center
-gap-3
-"
->
+<div id="brandsPanel" class="home-brand-strip w-full min-w-0">
+<div class="home-brand-controls grid grid-cols-[40px_minmax(0,1fr)_40px] items-center gap-2">
 
 <button
 id="brandPrev"
+type="button"
+aria-label="Previous brands"
 class="
 w-7
 h-7
@@ -933,13 +1127,13 @@ duration-300
 ←
 </button>
 
-<div class="carousel-clip overflow-hidden w-full">
+<div class="carousel-clip min-w-0 w-full overflow-hidden">
 
 <div
 id="brandCarousel"
 class="
 flex
-gap-1
+gap-2
 transition-transform
 duration-500
 ease-out
@@ -954,6 +1148,8 @@ ${renderBrandTileSkeletons(BRAND_DATA.length)}
 
 <button
 id="brandNext"
+type="button"
+aria-label="Next brands"
 class="
 w-7
 h-7
@@ -980,17 +1176,10 @@ flex
 justify-center
 items-center
 w-full
-gap-2
-mt-1.5
+gap-1
+mt-0.5
 "
 >
-</div>
-
-</div>
-
-
-</div>
-
 </div>
 
 </div>
@@ -1058,7 +1247,7 @@ transition-colors
 duration-200
 shrink-0
 ">
-View Collection →
+View Featured →
 </button>
 
 </div>
@@ -1099,7 +1288,7 @@ RECOMMENDED VEHICLES
   max-width: 100% !important;
 }
 
-/* Desktop: 4 columns — preserves intended appearance */
+/* Desktop: four standard marketplace cards across. */
 @media (min-width: 1024px) {
   #recommended {
     grid-template-columns: repeat(4, 1fr) !important;
@@ -1113,10 +1302,10 @@ RECOMMENDED VEHICLES
   }
 }
 
-/* === MOBILE-ONLY: true responsive grid + contained images === */
+/* === MOBILE-ONLY: restore the standard Homepage vehicle-card grid === */
 @media (max-width: 767px) {
 
-  /* True 2-column grid — Recommended is a scannable grid, not a feed */
+  /* Standard cards display in two columns on regular phone widths. */
   #recommended {
     grid-template-columns: repeat(2, 1fr) !important;
     gap: 10px !important;
@@ -1129,9 +1318,7 @@ RECOMMENDED VEHICLES
     box-sizing: border-box !important;
   }
 
-  /* Image: reserved height (no layout shift). object-fit: contain on a
-     clean background — the COMPLETE vehicle stays visible: never
-     cropped, never stretched. */
+  /* Restore the normal contained vehicle image style and proportions. */
   #recommended .vehicle-card > div:first-child {
     height: 112px !important;
     aspect-ratio: auto !important;
@@ -1148,7 +1335,7 @@ RECOMMENDED VEHICLES
     height: 100% !important;
   }
 
-  /* Card body: compact padding for half-width cards */
+  /* Standard compact body spacing for the two-column listing cards. */
   #recommended .vehicle-card-body {
     padding-top: 6px !important;
     padding-bottom: 6px !important;
@@ -1156,19 +1343,16 @@ RECOMMENDED VEHICLES
     padding-right: 9px !important;
   }
 
-  /* Title: compact, controlled wrap (hierarchy: name under image) */
   #recommended .vehicle-card-body > div:first-child {
     min-height: 18px !important;
     font-size: 13px !important;
     line-height: 1.25 !important;
   }
 
-  /* Price: prominent but smaller than Featured (was text-base=18px) */
   #recommended .text-base.font-bold {
     font-size: 15px !important;
   }
 
-  /* Vehicle meta rows (year/mileage, body/fuel): quiet + compact */
   #recommended .vehicle-meta {
     font-size: 10px !important;
     margin-top: 4px !important;
@@ -1178,7 +1362,7 @@ RECOMMENDED VEHICLES
     height: 3px !important;
   }
 
-  /* Tighten vertical gaps between body sections (was 6px mt-1.5, → 4px) */
+  /* Tighten vertical gaps to suit the standard compact cards. */
   #recommended .vehicle-card-body > div[class*="mt-"] {
     margin-top: 4px !important;
   }
@@ -1186,12 +1370,11 @@ RECOMMENDED VEHICLES
     margin-top: 4px !important;
   }
 
-  /* Bottom action row padding */
   #recommended .vehicle-card-body > div[class*="pt-"] {
     padding-top: 4px !important;
   }
 
-  /* Spec grid: compact so it fits half-width cards */
+  /* Compact specification grid for standard cards. */
   #recommended .grid[class*="gap-1"] {
     gap: 3px !important;
   }
@@ -1199,7 +1382,6 @@ RECOMMENDED VEHICLES
     padding: 4px 2px !important;
   }
 
-  /* Spec icons: smaller, less margin */
   #recommended .grid[class*="grid-cols-3"] > div > svg {
     margin-bottom: 1px !important;
     width: 12px !important;
@@ -1209,7 +1391,6 @@ RECOMMENDED VEHICLES
     margin-bottom: 1px !important;
   }
 
-  /* Spec text: small but readable */
   #recommended .grid[class*="grid-cols-3"] > div > div.text-slate-500 {
     font-size: 8px !important;
   }
@@ -1217,8 +1398,7 @@ RECOMMENDED VEHICLES
     font-size: 9px !important;
   }
 
-  /* Bottom row: location wraps onto its own line, then View Vehicle
-     becomes a comfortable full-width tap target (touch UX). */
+  /* Location wraps above the standard full-width View Vehicle action. */
   #recommended .border-t.border-slate-100 {
     margin-top: 6px !important;
     min-width: 0 !important;
@@ -1265,15 +1445,46 @@ RECOMMENDED VEHICLES
      first style block (single authoritative source). */
 }
 
-/* Very narrow phones (≤360px): single column so cards stay usable */
+/* Very narrow phones (<=360px): single column keeps standard cards usable. */
 @media (max-width: 360px) {
   #recommended {
     grid-template-columns: 1fr !important;
     gap: 12px !important;
   }
   #recommended .vehicle-card > div:first-child {
-    height: 150px !important; max-width:240px !important; margin:0 auto !important;
+    height: 150px !important;
+    max-width: 240px !important;
+    margin: 0 auto !important;
   }
+}
+
+/* Keep standard Recommended cards equal-height within each grid row. */
+#recommended {
+  align-items: stretch !important;
+}
+#recommended > .vehicle-card {
+  align-self: stretch !important;
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  min-width: 0 !important;
+}
+#recommended .vehicle-card > div:first-child {
+  flex: 0 0 auto !important;
+}
+#recommended .vehicle-card-body {
+  display: flex !important;
+  flex: 1 1 auto !important;
+  flex-direction: column !important;
+  min-width: 0 !important;
+}
+#recommended .vehicle-card-body > .mt-auto {
+  margin-top: auto !important;
+  flex: 0 0 auto !important;
+}
+#recommended .vehicle-card-body > div.mt-2.flex.flex-wrap.items-center {
+  min-height: 24px !important;
+  align-content: flex-start !important;
 }
 </style>
 
@@ -2261,152 +2472,109 @@ ${brand.name}
 }
 
 function initBrandControls(){
+const prev = document.getElementById("brandPrev");
+const next = document.getElementById("brandNext");
+const carousel = document.getElementById("brandCarousel");
+const viewport = carousel?.closest(".carousel-clip");
+const pagination = document.getElementById("brandPagination");
+if(!carousel || !viewport) return;
 
-const prev =
-document.getElementById(
-"brandPrev"
-);
-
-const next =
-document.getElementById(
-"brandNext"
-);
-
-const carousel =
-document.getElementById(
-"brandCarousel"
-);
-
-const pagination =
-document.getElementById(
-"brandPagination"
-);
-
-if(!carousel) return;
-
-const cardWidth = 139;
-const visibleCards = 6;
+function getMetrics(){
+  const firstCard = carousel.firstElementChild;
+  const style = getComputedStyle(carousel);
+  const gap = Number.parseFloat(style.columnGap || style.gap) || 4;
+  const width = firstCard?.getBoundingClientRect().width || 136;
+  const step = width + gap;
+  const visible = Math.max(1, Math.floor((viewport.clientWidth + gap + 1) / step));
+  const cards = Array.from(carousel.children);
+  const rects = cards.map(card => card.getBoundingClientRect());
+  const contentLeft = rects.length ? Math.min(...rects.map(rect => rect.left)) : 0;
+  const contentRight = rects.length ? Math.max(...rects.map(rect => rect.right)) : 0;
+  const hasHiddenHorizontalContent = contentRight - contentLeft > viewport.clientWidth + 1;
+  const maxIndex = hasHiddenHorizontalContent
+    ? Math.max(0, cards.length - visible)
+    : 0;
+  return { step, maxIndex };
+}
 
 function updateCarousel(){
+  const { step, maxIndex } = getMetrics();
+  brandIndex = Math.max(0, Math.min(brandIndex, maxIndex));
+  carousel.style.transform = `translateX(-${brandIndex * step}px)`;
+  if(prev){
+    prev.disabled = brandIndex <= 0;
+    prev.setAttribute("aria-disabled", String(prev.disabled));
+  }
+  if(next){
+    next.disabled = brandIndex >= maxIndex;
+    next.setAttribute("aria-disabled", String(next.disabled));
+  }
 
-const maxIndex =
-Math.max(
-0,
-(window.brandResults?.length || 0)
-- visibleCards
-);
-
-if(brandIndex > maxIndex){
-brandIndex = maxIndex;
+  if(pagination){
+    const pageCount = Math.max(1, maxIndex + 1);
+    pagination.style.display = pageCount > 1 ? "flex" : "none";
+    const dotCount = Math.min(pageCount, 7);
+    const firstDot = Math.max(0, Math.min(brandIndex - Math.floor(dotCount / 2), pageCount - dotCount));
+    pagination.innerHTML = Array.from({ length: dotCount }, (_, offset) => {
+      const index = firstDot + offset;
+      return `<button type="button" class="brand-page-dot" data-brand-index="${index}" aria-label="Show brand position ${index + 1}" aria-current="${index === brandIndex}"><span></span></button>`;
+    }).join("");
+    pagination.querySelectorAll("[data-brand-index]").forEach(dot => {
+      dot.addEventListener("click", () => {
+        brandIndex = Number(dot.dataset.brandIndex) || 0;
+        updateCarousel();
+      });
+    });
+  }
 }
 
-if(brandIndex < 0){
-brandIndex = 0;
+if(prev) prev.onclick = () => { brandIndex--; updateCarousel(); };
+if(next) next.onclick = () => { brandIndex++; updateCarousel(); };
+
+let touchStartX = null;
+let suppressCardClickUntil = 0;
+viewport.addEventListener("touchstart", event => {
+  touchStartX = event.changedTouches[0]?.clientX ?? null;
+}, { passive:true });
+viewport.addEventListener("touchend", event => {
+  if(touchStartX === null) return;
+  const touchEndX = event.changedTouches[0]?.clientX ?? touchStartX;
+  const distance = touchStartX - touchEndX;
+  touchStartX = null;
+  if(Math.abs(distance) < 36) return;
+  brandIndex += distance > 0 ? 1 : -1;
+  suppressCardClickUntil = Date.now() + 400;
+  updateCarousel();
+}, { passive:true });
+carousel.addEventListener("click", event => {
+  if(Date.now() >= suppressCardClickUntil) return;
+  event.preventDefault();
+  event.stopPropagation();
+  suppressCardClickUntil = 0;
+}, true);
+
+if(!window.__homeBrandResizeBound){
+  window.__homeBrandResizeBound = true;
+  window.addEventListener("resize", () => window.__homeBrandResize?.(), { passive:true });
 }
-
-carousel.style.transform =
-`translateX(-${brandIndex * cardWidth}px)`;
-
-if(pagination){
-
-const maxIndex =
-Math.max(
-0,
-(window.brandResults?.length || 0)
-- visibleCards
-);
-
-const pages =
-Math.max(
-1,
-maxIndex + 1
-);
-
-pagination.innerHTML =
-Array.from(
-{ length: pages }
-).map(()=>
-'<button class="w-2 h-2 rounded-full bg-slate-300"></button>'
-).join("");
-
-const dots =
-pagination.children;
-
-const activePage =
-Math.min(
-pages - 1,
-brandIndex
-);
-
-for(let i=0;i<dots.length;i++){
-
-dots[i].className =
-`
-w-2
-h-2
-rounded-full
-bg-slate-300
-`;
-
-}
-
-if(dots[activePage]){
-
-dots[activePage].className =
-`
-w-2
-h-2
-rounded-full
-bg-slate-500
-`;
-
-}
-
-}
-
-}
-
-if(prev){
-
-prev.onclick = ()=>{
-
-if(brandIndex <= 0){
-return;
-}
-
-brandIndex--;
-
-updateCarousel();
-
+window.__homeBrandResize = () => {
+  if(document.getElementById("brandCarousel") !== carousel){
+    window.__homeBrandResize = null;
+    return;
+  }
+  updateCarousel();
 };
-
-}
-
-if(next){
-
-next.onclick = ()=>{
-
-const maxIndex =
-Math.max(
-0,
-(window.brandResults?.length || 0)
-- visibleCards
-);
-
-if(brandIndex >= maxIndex){
-return;
-}
-
-brandIndex++;
-
 updateCarousel();
-
-};
-
+if(typeof ResizeObserver === "function"){
+  const observer = new ResizeObserver(() => {
+    if(document.getElementById("brandCarousel") !== carousel){
+      observer.disconnect();
+      return;
+    }
+    updateCarousel();
+  });
+  observer.observe(viewport);
 }
-
-updateCarousel();
-
 }
 
 function initBrowseToggle(){
@@ -2986,15 +3154,13 @@ async function init(){
    80 full vehicle rows on every homepage visit and never used
    the result. Homepage sections fetch exactly what they render. */
 
-await Promise.allSettled([
-
-loadFeaturedSlider(),
-loadBrandCarousel(),
-loadRecommended()
-
-]);
-
 initBrowseToggle();
+
+/* These sections have independent data requirements. Start each now and
+   let its own loader render as soon as its data is ready. */
+void loadFeaturedSlider();
+void loadBrandCarousel();
+void loadRecommended();
 
 }
 
@@ -3059,7 +3225,7 @@ async function loadRecommended(){
 try{
 
 const { data:userData, error:userError } =
-await supabase.auth.getUser();
+await getHomeUserData();
 
 if(userError){
 console.error(
@@ -3084,12 +3250,18 @@ if(!userData?.user){
   /* 🔥 SIGNED-IN: existing personalized system kept intact */
   let maxPrice = 300000;
 
-  const { data:credit } =
-  await supabase
-  .from("credit_scores")
-  .select("*")
-  .eq("user_id",userData.user.id)
-  .single();
+  const [creditResult, userProfile, popularity] = await Promise.allSettled([
+    supabase
+      .from("credit_scores")
+      .select("*")
+      .eq("user_id",userData.user.id)
+      .single(),
+    getUserProfile(),
+    getPopularityMap()
+  ]);
+  const credit = creditResult.status === "fulfilled"
+    ? creditResult.value?.data
+    : null;
 
   if(credit){
     if(credit.score >= 700) maxPrice = 1000000;
@@ -3108,14 +3280,6 @@ if(!userData?.user){
     : [];
 
   /* 🔥 PERSONALIZATION */
-  const [
-    userProfile,
-    popularity
-  ] = await Promise.allSettled([
-    getUserProfile(),
-    getPopularityMap()
-  ]);
-
   const safeUserProfile =
     userProfile.status === "fulfilled"
     ? userProfile.value
@@ -3195,8 +3359,20 @@ terms = (Array.isArray(terms) ? terms : [])
 /* No recorded searches → no fabricated recommendations */
 if(!terms.length) return [];
 
-const [ popularity ] = await Promise.allSettled([
-  getPopularityMap()
+const signals = terms.slice(0, 4);
+const [[popularity], signalResults] = await Promise.all([
+  Promise.allSettled([getPopularityMap()]),
+  Promise.all(signals.map(async term => {
+    try{
+      const filters = mapToBrowseFilters({ q: term });
+      const { data } = await searchVehicles(filters, { limit: 12 });
+      return Array.isArray(data) ? data : [];
+    }catch(e){
+      /* A single bad term must never break the whole section. */
+      console.warn("Skipped recommendation signal:", term, e);
+      return [];
+    }
+  }))
 ]);
 
 const safePopularity =
@@ -3209,35 +3385,13 @@ const collected = [];
 
 /* Most-recent search carries the strongest signal — start there.
    Keep a small set of signals to stay responsive. */
-const signals = terms.slice(0, 4);
-
-for(const term of signals){
-
-  try{
-
-    /* translate the stored search term into real browse filters
-       (make/model/body/fuel/transmission/ownership/verification/
-       price band + smart-search ranking hints) */
-    const filters = mapToBrowseFilters({ q: term });
-
-    const { data } = await searchVehicles(filters, { limit: 12 });
-
-    (data || []).forEach(v => {
+for(const vehicles of signalResults){
+    vehicles.forEach(v => {
       if(v && v.id && !seen.has(v.id)){
         seen.add(v.id);
         collected.push(v);
       }
     });
-
-  }catch(e){
-    /* a single bad term must never break the whole section */
-    console.warn(
-      "Skipped recommendation signal:",
-      term,
-      e
-    );
-  }
-
 }
 
 if(!collected.length) return [];
@@ -4185,13 +4339,24 @@ imgEl.remove();
 ========================================= */
 
 let homeSavedIds = [];
+let homeUserDataPromise = null;
+
+function getHomeUserData(){
+  if(!homeUserDataPromise){
+    homeUserDataPromise = supabase.auth.getUser().catch(error => {
+      homeUserDataPromise = null;
+      throw error;
+    });
+  }
+  return homeUserDataPromise;
+}
 
 async function loadHomeSavedIds(){
 
 try{
 
   const { data:userData } =
-  await supabase.auth.getUser();
+  await getHomeUserData();
 
   if(!userData.user){
     homeSavedIds = [];
@@ -4314,7 +4479,7 @@ document.getElementById("featuredShowcase");
 
 if(!showcase) return;
 
-await loadHomeSavedIds();
+const savedIdsPromise = loadHomeSavedIds();
 
   /* ==========================
      LOAD FEATURED VEHICLES
@@ -4474,6 +4639,8 @@ FEATURED_PROFILE_BASE +
     });
 
   }
+
+  await savedIdsPromise;
 
   showcase.innerHTML = `
 
@@ -4808,31 +4975,42 @@ FEATURED_PROFILE_BASE +
 
   </button>
 
-  <!-- Save — compact circular control matching Vehicle Details page -->
+  <!-- Save — labelled secondary action; existing handler is preserved. -->
   <button
   type="button"
   data-home-save="${vehicle?.id || ''}"
   onclick="event.stopPropagation(); window.hufaToggleSave && hufaToggleSave('${vehicle?.id || ''}')"
   class="
-  w-8
-  h-8
-  rounded-full
+  min-w-[44px]
+  min-h-[44px]
+  px-3
+  rounded-xl
   border
   flex
   items-center
   justify-center
+  gap-2
+  whitespace-nowrap
+  text-xs
+  font-semibold
   transition-all
+  focus-visible:outline-none
+  focus-visible:ring-2
+  focus-visible:ring-[#3B82F6]
+  focus-visible:ring-offset-2
   ${homeSavedIds.includes(vehicle?.id) ? 'border-[#3B82F6] bg-[#3B82F6]/10' : 'border-slate-200 bg-white hover:border-[#3B82F6]'}
   "
   title="Save Vehicle"
+  aria-label="Save vehicle"
   >
 
   <svg
-  class="w-6 h-6 text-slate-700"
+  class="w-[18px] h-[18px] text-slate-700"
   fill="none"
   stroke="currentColor"
   stroke-width="2"
   viewBox="0 0 24 24"
+  aria-hidden="true"
   >
   <path
   stroke-linecap="round"
@@ -4841,21 +5019,31 @@ FEATURED_PROFILE_BASE +
   />
   </svg>
 
+  <span>Save</span>
+
   </button>
 
-  <!-- Compare — compact circular control matching Vehicle Details page -->
+  <!-- Compare — labelled native checkbox remains keyboard accessible. -->
   <label
   onclick="event.stopPropagation()"
   class="
-  w-8
-  h-8
-  rounded-full
+  min-w-[44px]
+  min-h-[44px]
+  px-3
+  rounded-xl
   border
   flex
   items-center
   justify-center
+  gap-2
+  whitespace-nowrap
+  text-xs
+  font-semibold
   cursor-pointer
   transition-all
+  focus-within:ring-2
+  focus-within:ring-[#3B82F6]
+  focus-within:ring-offset-2
   ${getCompare().includes(vehicle?.id) ? 'border-[#3B82F6] bg-[#3B82F6]/10' : 'border-slate-200 bg-white hover:border-[#3B82F6]'}
   "
   title="Compare Vehicle"
@@ -4866,15 +5054,17 @@ FEATURED_PROFILE_BASE +
   data-compare="${vehicle?.id || ''}"
   ${getCompare().includes(vehicle?.id) ? "checked" : ""}
   onchange="event.stopPropagation(); window.toggleVehicleCompare && toggleVehicleCompare('${vehicle?.id || ''}')"
-  class="hidden"
+  aria-label="Compare vehicle"
+  class="sr-only"
   />
 
   <svg
-  class="w-6 h-6 ${getCompare().includes(vehicle?.id) ? 'text-[#3B82F6]' : 'text-slate-700'}"
+  class="w-[18px] h-[18px] ${getCompare().includes(vehicle?.id) ? 'text-[#3B82F6]' : 'text-slate-700'}"
   fill="none"
   stroke="currentColor"
   stroke-width="2"
   viewBox="0 0 24 24"
+  aria-hidden="true"
   >
   <path stroke-linecap="round" stroke-linejoin="round" d="M4 7h7"/>
   <path stroke-linecap="round" stroke-linejoin="round" d="M4 17h7"/>
@@ -4883,6 +5073,8 @@ FEATURED_PROFILE_BASE +
   <circle cx="10" cy="7" r="2"/>
   <circle cx="14" cy="17" r="2"/>
   </svg>
+
+  <span>Compare</span>
 
   </label>
 

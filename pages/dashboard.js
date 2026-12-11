@@ -672,6 +672,7 @@ setTimeout(()=>{
   __dashDealerIdentityAttempts = 0;
   hydrateDashboardProfile();
   renderFinanceNav();
+  loadDashboardNotifications();
 }, 0);
 
 return `
@@ -1061,6 +1062,14 @@ onclick="goMessages()">
 Messages
 </span>
 
+<span
+id="messagesUnreadNavBadge"
+class="hidden flex ml-auto min-w-[22px] h-[22px] px-1.5 rounded-full bg-[#E48A2F] text-[#08111F] text-[11px] font-extrabold leading-none items-center justify-center shadow-[0_2px_8px_rgba(228,138,47,.28)]"
+aria-label="Unread messages"
+>
+0
+</span>
+
 </button>
 
 <p class="
@@ -1112,6 +1121,10 @@ Trade-In Centre
 </button>
 
 <button
+type="button"
+id="privateSellerLeadsNavItem"
+hidden
+style="display:none"
 class="
 nav-item
 min-h-[48px]
@@ -1123,6 +1136,38 @@ cursor-pointer
 active:scale-[0.98]
 transition
 "
+onclick="${isStandalone ? "goPrivateSellerLeads()" : "loadView('private-leads')"}">
+
+<span class="nav-icon" aria-hidden="true">
+  <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+    <circle cx="10" cy="7" r="4" />
+    <path d="M20 21v-2a4 4 0 0 0-3-3.87" />
+    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+  </svg>
+</span>
+
+<span>
+Leads
+</span>
+
+</button>
+
+<button
+class="
+nav-item
+min-h-[48px]
+w-full
+relative
+z-[120]
+pointer-events-auto
+cursor-pointer
+active:scale-[0.98]
+transition
+"
+id="crmNavItem"
+hidden
+style="display:none"
 onclick="${crmAction}">
 
 <span class="nav-icon" aria-hidden="true">◎</span>
@@ -1235,6 +1280,13 @@ section absent rather than exposing both.
 
 let __financeNavUserId = null;
 
+function normalizeDashboardAccountType(value){
+const raw = String(value ?? "").trim().toLowerCase().replace(/[\s_\-]+/g, "");
+if(raw === "dealer" || raw === "dealership") return "dealer";
+if(raw === "private" || raw === "privateseller") return "private";
+return "unknown";
+}
+
 export async function renderFinanceNav(){
 
 const slot =
@@ -1256,32 +1308,6 @@ return;
    whitespace and separator variants of these SAME two
    values map onto them. Anything unrecognised resolves
    to "unknown" so the finance section stays empty. */
-
-const normalizeAccountType = (value) => {
-
-const raw =
-String(value ?? "")
-.trim()
-.toLowerCase()
-.replace(/[\s_\-]+/g, "");
-
-if(
-raw === "dealer" ||
-raw === "dealership"
-){
-return "dealer";
-}
-
-if(
-raw === "private" ||
-raw === "privateseller"
-){
-return "private";
-}
-
-return "unknown";
-
-};
 
 /* ---------- RESOLVE ACCOUNT TYPE ----------
    Same existing profile system as the sidebar
@@ -1324,7 +1350,7 @@ const profile =
 await getUserProfile();
 
 accountType =
-normalizeAccountType(profile?.account_type);
+normalizeDashboardAccountType(profile?.account_type);
 
 if(accountType !== "unknown"){
 resolvedFrom = "profiles (getUserProfile)";
@@ -1343,24 +1369,14 @@ const { data } = await supabase
 .single();
 
 accountType =
-normalizeAccountType(data?.account_type);
+normalizeDashboardAccountType(data?.account_type);
 
 if(accountType !== "unknown"){
 resolvedFrom = "profiles (direct select)";
 }
 
-if(accountType === "unknown"){
-
-accountType =
-normalizeAccountType(
-user.user_metadata?.account_type
-);
-
-if(accountType !== "unknown"){
-resolvedFrom = "user_metadata";
-}
-
-}
+/* profiles.account_type is authoritative. Signup metadata is not
+   used to grant account-specific dashboard access. */
 
 }
 
@@ -1693,6 +1709,20 @@ __dashProfileHydrating = false;
 }
 
 function applyDashboardProfile(profile){
+
+const crmNavItem = document.getElementById("crmNavItem");
+const privateSellerLeadsNavItem = document.getElementById("privateSellerLeadsNavItem");
+const accountType = normalizeDashboardAccountType(profile?.account_type);
+if(crmNavItem){
+const isDealer = accountType === "dealer";
+crmNavItem.hidden = !isDealer;
+crmNavItem.style.display = isDealer ? "" : "none";
+}
+if(privateSellerLeadsNavItem){
+const isPrivateSeller = accountType === "private";
+privateSellerLeadsNavItem.hidden = !isPrivateSeller;
+privateSellerLeadsNavItem.style.display = isPrivateSeller ? "" : "none";
+}
 
 const avatar =
 document.getElementById(
@@ -4705,14 +4735,55 @@ return;
 
 }
 
-const savedView =
-sessionStorage.getItem("dashboardView")
-|| "overview";
+let accountType = normalizeDashboardAccountType(profile?.account_type);
+if(accountType === "unknown"){
+const user = await getAuthUser();
+if(user){
+const { data } = await supabase.from("profiles").select("account_type").eq("id", user.id).single();
+accountType = normalizeDashboardAccountType(data?.account_type);
+}
+}
+if(accountType === "unknown"){
+const box = document.getElementById("dashboardView");
+if(box) box.innerHTML = `<div role="alert" class="rounded-2xl border border-amber-200 bg-amber-50 p-6 text-center">We couldn’t verify your account type. Please refresh or contact support.</div>`;
+return;
+}
+
+const expectedPath = accountType === "dealer" ? "/dashboard/dealer" : "/dashboard/private";
+const currentPath = stripBase(window.location.pathname).replace(/\/$/, "") || "/dashboard";
+if(currentPath === "/dashboard" || currentPath === "/dashboard/private" || currentPath === "/dashboard/dealer"){
+if(currentPath !== expectedPath){
+navigate(expectedPath);
+return;
+}
+}
+
+const accountViewKey = `dashboardView:${accountType}`;
+const lastViewAccountType = sessionStorage.getItem("dashboardViewAccountType");
+const savedView = lastViewAccountType === accountType
+? (sessionStorage.getItem(accountViewKey) || sessionStorage.getItem("dashboardView") || "overview")
+: "overview";
+sessionStorage.setItem("dashboardViewAccountType", accountType);
+sessionStorage.setItem("dashboardView", savedView);
+window.__DASHBOARD_ACCOUNT_TYPE__ = accountType;
 
 window.__CURRENT_DASHBOARD_VIEW__ =
 savedView;
 
 await loadView(savedView, true);
+
+}catch(error){
+
+const dashboardView = document.getElementById("dashboardView");
+if(dashboardView){
+  dashboardView.innerHTML = `
+    <div role="alert" class="rounded-[24px] border border-red-200 bg-red-50 p-6 text-center text-slate-700">
+      <p class="font-semibold">Your Dashboard couldn’t load.</p>
+      <p class="mt-2 text-sm text-slate-500">Check your connection and try again.</p>
+      <button type="button" onclick="location.reload()" class="mt-4 rounded-xl bg-[#005BBF] px-4 py-2 text-sm font-semibold text-white">Try Again</button>
+    </div>
+  `;
+}
 
 }finally{
 
@@ -5871,6 +5942,24 @@ sessionStorage.setItem("dashboardView", view);
 
 navigate("/dashboard");
 
+};
+
+window.goPrivateSellerLeads = async function(){
+  try{
+    const user = await getAuthUser();
+    const profile = user ? await getUserProfile() : null;
+    if(!user || normalizeDashboardAccountType(profile?.account_type) !== "private"){
+      toast("Private seller leads are only available to private seller accounts.");
+      return;
+    }
+    sessionStorage.setItem("dashboardView", "private-leads");
+    sessionStorage.setItem("dashboardView:private", "private-leads");
+    sessionStorage.setItem("dashboardViewAccountType", "private");
+    navigate("/dashboard/private");
+  }catch(error){
+    console.error("Private seller Leads navigation failed:", error);
+    toast("Could not open Private Seller Leads. Please try again.");
+  }
 };
 
 /* =========================================
@@ -14884,6 +14973,49 @@ if(arrow) arrow.textContent = open ? "▲" : "▼";
 
 window.toggleOvList = toggleOvList;
 
+function renderDashboardUnreadMessageBadge(unreadCount){
+  window.__dashboardUnreadMessages = unreadCount;
+  const badge = document.getElementById("messagesUnreadNavBadge");
+  if(!badge) return;
+  badge.textContent = unreadCount > 99 ? "99+" : String(unreadCount);
+  badge.classList.toggle("hidden", unreadCount <= 0);
+}
+
+/* Shared in-memory count lets the Messages page update the sidebar as
+   soon as a read-state write starts, then roll it back if Supabase fails. */
+window.adjustDashboardUnreadMessageBadge = function(delta){
+  const current = Number(window.__dashboardUnreadMessages) || 0;
+  const next = Math.max(0, current + Number(delta || 0));
+  renderDashboardUnreadMessageBadge(next);
+  return next;
+};
+
+async function refreshDashboardUnreadMessageBadge(user=null){
+  const authUser = user || await getAuthUser();
+  if(!authUser) return;
+  const { count, error } = await supabase
+    .from("messages")
+    .select("*", { count:"exact", head:true })
+    .eq("receiver_id", authUser.id)
+    .eq("is_read", false);
+  if(error){
+    console.warn("Unread message badge refresh failed:", error);
+    return;
+  }
+  const unreadCount = count || 0;
+  renderDashboardUnreadMessageBadge(unreadCount);
+}
+
+window.refreshDashboardUnreadMessageBadge = refreshDashboardUnreadMessageBadge;
+
+let unreadBadgeRefreshTimer = null;
+function scheduleDashboardUnreadMessageBadgeRefresh(user){
+  clearTimeout(unreadBadgeRefreshTimer);
+  unreadBadgeRefreshTimer = setTimeout(()=>{
+    refreshDashboardUnreadMessageBadge(user);
+  }, 160);
+}
+
 async function loadDashboardNotifications(){
 
   try{
@@ -14893,33 +15025,30 @@ return;
 
 window.__LOADING_DASH_NOTIFS__ = true;
 
-const { data:userData } = await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user) return;
+if(!user) return;
 /* =====================================
 LOAD UNREAD MESSAGE COUNT
 ===================================== */
 
-const { count:unreadMessages } =
-await supabase
-.from("messages")
-.select("*", {
-count:"exact",
-head:true
-})
-.eq("receiver_id", userData.user.id)
-.eq("is_read", false);
-
-window.__dashboardUnreadMessages =
-unreadMessages || 0;
-
-const { data } =
-await supabase
+const notificationsRequest = supabase
 .from("notifications")
 .select("*")
-.eq("user_id", userData.user.id)
+.eq("user_id", user.id)
 .order("created_at",{ascending:false})
 .limit(5);
+
+/* These independent reads were previously awaited serially on every
+   overview load and notification event. Start both together so the
+   panel waits for the slower request rather than their combined time. */
+const [
+  ,
+  { data }
+] = await Promise.all([
+  refreshDashboardUnreadMessageBadge(user),
+  notificationsRequest
+]);
 
 const box = document.getElementById("dashboardNotifications");
 
@@ -15374,6 +15503,10 @@ const DASHBOARD_PAGE_HEADINGS = {
     title: "CRM Leads",
     description: "Manage potential buyers, follow up on enquiries and move leads through your sales pipeline."
   },
+  "private-leads": {
+    title: "Private Seller Leads",
+    description: "Review genuine enquiries and vehicle interest for your listings, then continue the conversation in Messages."
+  },
   affordability: {
     title: "Affordability Profile",
     description: "Review your affordability profile and use financial information to support better vehicle recommendations."
@@ -15421,6 +15554,15 @@ window.loadView = async function(view){
    boot-sequence check keeps a modal's own overlay untouched. */
 try{
 
+const accountType = normalizeDashboardAccountType(window.__DASHBOARD_ACCOUNT_TYPE__);
+if(accountType === "unknown") return;
+if(accountType === "private" && (view === "crm" || view === "finance")){
+view = "overview";
+}
+if(view === "private-leads" && accountType !== "private"){
+view = "overview";
+}
+
 if(
 window.__TRADEIN_SUBSCRIPTION__
 ){
@@ -15432,6 +15574,8 @@ sessionStorage.setItem(
 "dashboardView",
 view
 );
+sessionStorage.setItem(`dashboardView:${accountType}`, view);
+sessionStorage.setItem("dashboardViewAccountType", accountType);
 
 console.log(
 "DASHBOARD VIEW CLICKED:",
@@ -15502,6 +15646,7 @@ const titles = {
   performance: "Performance",
   tradeins: "Trade-In Centre",
   crm: "CRM Leads",
+  "private-leads": "Private Seller Leads",
   affordability: "Affordability Profile",
   finance: "Finance Applications"
 };
@@ -15646,6 +15791,23 @@ aria-label="Primary dealership performance">
 </div>
 
 </section>
+
+${window.__DASHBOARD_ACCOUNT_TYPE__ === "private" ? `
+<section
+  class="card p-4 sm:p-6"
+  aria-labelledby="privateSellerBuyerActivityTitle">
+  <div class="mb-4 flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+    <div>
+      <p class="ov-eyebrow dark">Buyer activity</p>
+      <h2 id="privateSellerBuyerActivityTitle" class="text-lg font-bold text-slate-900">Recent Buyer Activity</h2>
+    </div>
+    <p class="text-sm text-slate-500">Enquiries and interested buyers for your listings</p>
+  </div>
+  <div id="privateSellerBuyerActivityList" class="space-y-3" aria-live="polite">
+    <div role="status" class="rounded-xl bg-slate-50 p-4 text-sm text-slate-500">Loading recent buyer activity…</div>
+  </div>
+</section>
+` : ""}
 
 <!-- OVERVIEW GRID -->
 <div class="
@@ -15810,16 +15972,29 @@ border-t-transparent
 
 setTimeout(async ()=>{
 
+const loadWidget = (loader, targetId, label) => loader().catch(()=>{
+  const target = document.getElementById(targetId);
+  if(!target || !document.body.contains(target)) return;
+  target.innerHTML = `
+    <div role="status" class="py-5 text-center text-sm text-slate-400">
+      ${label} couldn’t load. Try refreshing the Dashboard.
+    </div>
+  `;
+});
+
 try{
 
 await Promise.allSettled([
 
-  loadDashboardAnalytics(),
-  loadViewsChart(),
-  loadMostViewedVehicle(),
+  loadWidget(loadDashboardAnalytics, "dashboardKpis", "Performance metrics"),
+  loadWidget(loadViewsChart, "viewsChart", "Analytics chart"),
+  loadWidget(loadMostViewedVehicle, "mostViewedVehicle", "Most viewed vehicles"),
   loadHotListing(),
-  loadLiveActivity(),
-  loadDashboardNotifications()
+  loadWidget(loadLiveActivity, "activityFeedList", "Recent activity"),
+  loadWidget(loadDashboardNotifications, "dashboardNotifications", "Notifications"),
+  ...(window.__DASHBOARD_ACCOUNT_TYPE__ === "private"
+    ? [loadPrivateSellerRecentBuyerActivity()]
+    : [])
 
 ]);
 }catch(err){
@@ -16066,6 +16241,25 @@ class="hidden space-y-6">
 setTimeout(loadInventoryPerformance, 0);
 
 return;
+}
+
+if(view === "private-leads"){
+
+  box.innerHTML = `
+    ${renderDashboardPageHeading("private-leads")}
+    <section class="space-y-4" aria-label="Private seller buyer leads">
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+        <p class="text-sm text-slate-600">Enquiries and interested buyers for your vehicles.</p>
+        <button type="button" class="btn btn-dark w-full sm:w-auto" onclick="loadPrivateSellerLeads()">Refresh</button>
+      </div>
+      <div id="privateSellerLeadsList" class="grid grid-cols-1 gap-3" aria-live="polite">
+        <div role="status" class="card p-5 text-sm text-slate-500">Loading your leads…</div>
+      </div>
+    </section>
+  `;
+
+  setTimeout(loadPrivateSellerLeads, 0);
+  return;
 }
 
 if(view === "crm"){
@@ -25406,12 +25600,9 @@ loadAffordabilityProfile();
 
 async function loadDashboardAnalytics(){
 
-const { data:userData } =
-await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user) return;
-
-const user = userData.user;
+if(!user) return;
 
 /* =========================
 LOAD VEHICLES
@@ -25661,6 +25852,460 @@ el.innerText = formatted;
 
 }
 
+window.loadPrivateSellerLeads = async function(){
+const list = document.getElementById("privateSellerLeadsList");
+if(!list || !document.body.contains(list)) return;
+list.innerHTML = `<div role="status" class="card p-5 text-sm text-slate-500">Loading your leads…</div>`;
+
+try{
+  const user = await getAuthUser();
+  if(!user){
+    list.innerHTML = `<div role="alert" class="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-800">Sign in to view private seller leads.</div>`;
+    return;
+  }
+
+  const profile = await getUserProfile();
+  const accountType = normalizeDashboardAccountType(profile?.account_type);
+  if(accountType !== "private" || window.__DASHBOARD_ACCOUNT_TYPE__ !== "private"){
+    list.innerHTML = `<div role="alert" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">Private Seller Leads are available only to authenticated private sellers.</div>`;
+    return;
+  }
+
+  const [enquiriesResult, interestsResult, vehiclesResult] = await Promise.all([
+    supabase
+      .from("enquiries")
+      .select("*")
+      .eq("seller_id", user.id)
+      .order("created_at", {ascending:false})
+      .limit(100),
+    supabase
+      .from("vehicle_interest")
+      .select("*")
+      .eq("seller_id", user.id)
+      .order("created_at", {ascending:false})
+      .limit(100),
+    supabase
+      .from("vehicles")
+      .select("id,make,model,variant,year,price")
+      .eq("seller_id", user.id)
+  ]);
+
+  if(enquiriesResult.error || interestsResult.error || vehiclesResult.error){
+    const error = enquiriesResult.error || interestsResult.error || vehiclesResult.error;
+    console.error("Private Seller Leads query failed:", error);
+    if(document.body.contains(list)){
+      list.innerHTML = `<div role="alert" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">Your leads couldn’t be loaded. Check your connection and try again.<button type="button" class="mt-3 block rounded-xl bg-white px-4 py-2 font-semibold text-slate-700 shadow-sm" onclick="loadPrivateSellerLeads()">Try again</button></div>`;
+    }
+    return;
+  }
+
+  if(!document.body.contains(list)) return;
+
+  const enquiries = enquiriesResult.data || [];
+  const interests = interestsResult.data || [];
+  const vehiclesById = new Map((vehiclesResult.data || []).map(vehicle => [String(vehicle.id), vehicle]));
+  const keyFor = (buyerId, vehicleId) =>
+    buyerId && vehicleId ? `${String(buyerId)}:${String(vehicleId)}` : "";
+  const isExpressInterestLead = lead =>
+    lead?.lead_source === "vehicle_interest" ||
+    (!lead?.lead_source && lead?.status === "interested");
+  const interestEnquiryByKey = new Map();
+  enquiries.forEach(lead => {
+    const key = isExpressInterestLead(lead) ? keyFor(lead.user_id, lead.vehicle_id) : "";
+    if(key && !interestEnquiryByKey.has(key)) interestEnquiryByKey.set(key, lead);
+  });
+
+  const vehicleInfo = (vehicleId, fallbackTitle) => {
+    if(!vehicleId) return {title:fallbackTitle || "Vehicle not specified", price:null};
+    const vehicle = vehiclesById.get(String(vehicleId));
+    if(!vehicle){
+      return {title:fallbackTitle || "Vehicle listing unavailable", price:null};
+    }
+    const title = [vehicle.year, vehicle.make, vehicle.model, vehicle.variant]
+      .filter(value => value != null && String(value).trim())
+      .join(" ");
+    return {
+      title:title || fallbackTitle || "Vehicle details unavailable",
+      price:vehicle.price
+    };
+  };
+
+  const leads = [];
+  const seenInterestKeys = new Set();
+  interests.forEach(interest => {
+    const key = keyFor(interest.buyer_id, interest.vehicle_id);
+    if(key && seenInterestKeys.has(key)) return;
+    if(key) seenInterestKeys.add(key);
+    const enquiry = interestEnquiryByKey.get(key) || null;
+    const vehicle = vehicleInfo(
+      interest.vehicle_id,
+      enquiry?.vehicle_title || interest.vehicle_title || ""
+    );
+    leads.push({
+      id:enquiry?.id || null,
+      buyerId:interest.buyer_id || enquiry?.user_id || null,
+      vehicleId:interest.vehicle_id || enquiry?.vehicle_id || null,
+      buyerName:interest.buyer_name || enquiry?.name || "Buyer",
+      email:interest.buyer_email || enquiry?.email || "",
+      phone:interest.buyer_phone || enquiry?.phone || "",
+      message:enquiry?.message || interest.buyer_message || "",
+      type:"Express Interest",
+      status:enquiry?.status || "",
+      createdAt:interest.created_at || enquiry?.created_at || null,
+      vehicleTitle:vehicle.title,
+      vehiclePrice:vehicle.price
+    });
+  });
+
+  const representedInterestKeys = new Set(seenInterestKeys);
+  enquiries.forEach(enquiry => {
+    if(isExpressInterestLead(enquiry)){
+      const key = keyFor(enquiry.user_id, enquiry.vehicle_id);
+      if(key && representedInterestKeys.has(key)) return;
+      if(key) representedInterestKeys.add(key);
+      const vehicle = vehicleInfo(enquiry.vehicle_id, enquiry.vehicle_title || "");
+      leads.push({
+        id:enquiry.id || null,
+        buyerId:enquiry.user_id || null,
+        vehicleId:enquiry.vehicle_id || null,
+        buyerName:enquiry.name || "Buyer",
+        email:enquiry.email || "",
+        phone:enquiry.phone || "",
+        message:enquiry.message || "",
+        type:"Express Interest",
+        status:enquiry.status || "",
+        createdAt:enquiry.created_at || null,
+        vehicleTitle:vehicle.title,
+        vehiclePrice:vehicle.price
+      });
+      return;
+    }
+
+    if(enquiry.lead_source && enquiry.lead_source !== "contact_seller") return;
+    const vehicle = vehicleInfo(enquiry.vehicle_id, enquiry.vehicle_title || "");
+    leads.push({
+      id:enquiry.id || null,
+      buyerId:enquiry.user_id || null,
+      vehicleId:enquiry.vehicle_id || null,
+      buyerName:enquiry.name || "Buyer",
+      email:enquiry.email || "",
+      phone:enquiry.phone || "",
+      message:enquiry.message || "",
+      type:"Enquiry",
+      status:enquiry.status || "",
+      createdAt:enquiry.created_at || null,
+      vehicleTitle:vehicle.title,
+      vehiclePrice:vehicle.price
+    });
+  });
+
+  leads.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  if(!leads.length){
+    list.innerHTML = `<div class="card border border-dashed border-slate-200 p-8 text-center"><h3 class="font-semibold text-slate-800">No leads yet</h3><p class="mt-1 text-sm text-slate-500">Enquiries and interested buyers for your vehicles will appear here.</p></div>`;
+    return;
+  }
+
+  list.innerHTML = leads.map(lead => {
+    const activityLabel = lead.type === "Express Interest" ? "Interested" : lead.type;
+    const isInterested = activityLabel === "Interested";
+    const statusLabel = String(lead.status || "").trim();
+    const showStatus = statusLabel && !(isInterested && statusLabel.toLowerCase() === "interested");
+    const date = lead.createdAt ? new Date(lead.createdAt) : null;
+    const dateLabel = date && !Number.isNaN(date.getTime())
+      ? formatSATime(lead.createdAt)
+      : "Date unavailable";
+    const priceNumber = Number(lead.vehiclePrice);
+    const priceLabel = Number.isFinite(priceNumber) && priceNumber > 0
+      ? `R ${priceNumber.toLocaleString("en-ZA")}`
+      : "";
+    const canReply = !!(lead.id && lead.buyerId && lead.vehicleId);
+    const activityBadgeClasses = isInterested
+      ? "bg-orange-50 text-orange-800 ring-orange-200"
+      : "bg-slate-100 text-slate-700 ring-slate-200";
+    return `
+      <article class="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_8px_24px_rgba(10,25,47,0.06)]">
+        <header class="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/80 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+          <div class="min-w-0">
+            <h2 class="break-words text-lg font-bold tracking-tight text-[#0A192F]">${escapeHtmlAttr(lead.buyerName)}</h2>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <span class="inline-flex items-center rounded-full px-3 py-1 text-xs font-bold ring-1 ${activityBadgeClasses}">${activityLabel}</span>
+              ${showStatus ? `<span class="inline-flex items-center rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">${escapeHtmlAttr(statusLabel)}</span>` : ""}
+            </div>
+          </div>
+          <div class="shrink-0 sm:text-right">
+            <p class="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400">Submitted</p>
+            <time class="mt-1 block text-sm font-medium text-slate-600" datetime="${escapeHtmlAttr(lead.createdAt || "")}">${escapeHtmlAttr(dateLabel)}</time>
+          </div>
+        </header>
+
+        <div class="grid min-w-0 gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_220px]">
+          <div class="min-w-0 space-y-4">
+            <section class="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <p class="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400">Vehicle</p>
+              <div class="mt-1 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
+                <h3 class="break-words font-semibold text-[#0A192F]">${escapeHtmlAttr(lead.vehicleTitle)}</h3>
+                ${priceLabel ? `<span class="shrink-0 text-sm font-bold text-[#0A192F]">${priceLabel}</span>` : ""}
+              </div>
+            </section>
+
+            <div class="grid min-w-0 gap-4 md:grid-cols-2">
+              <section class="min-w-0">
+                <h3 class="text-sm font-bold text-[#0A192F]">Buyer contact</h3>
+                <div class="mt-2 space-y-2 text-sm">
+                  ${lead.email ? `<a class="block break-all text-[#005BBF] underline underline-offset-2" href="mailto:${escapeHtmlAttr(lead.email)}">${escapeHtmlAttr(lead.email)}</a>` : `<p class="text-slate-400">Email unavailable</p>`}
+                  ${lead.phone ? `<a class="block break-words text-[#005BBF] underline underline-offset-2" href="tel:${escapeHtmlAttr(lead.phone)}">${escapeHtmlAttr(lead.phone)}</a>` : `<p class="text-slate-400">Phone unavailable</p>`}
+                </div>
+              </section>
+              <section class="min-w-0">
+                <h3 class="text-sm font-bold text-[#0A192F]">Message</h3>
+                <p class="mt-2 whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-600">${lead.message ? escapeHtmlAttr(lead.message) : "No message provided."}</p>
+              </section>
+            </div>
+          </div>
+
+          <aside class="flex flex-col justify-end border-t border-slate-100 pt-4 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
+            ${canReply
+              ? `<button type="button" class="dashboard-primary-btn w-full justify-center" data-private-lead-id="${escapeHtmlAttr(lead.id)}">Reply in Messages</button>`
+              : `<button type="button" class="dashboard-primary-btn w-full justify-center opacity-60" disabled title="A usable enquiry, buyer, and vehicle link are required">Conversation unavailable</button><p class="mt-2 text-xs leading-relaxed text-slate-500">This historical record has no usable enquiry ID or conversation link.</p>`}
+          </aside>
+        </div>
+      </article>
+    `;
+  }).join("");
+
+  list.querySelectorAll("[data-private-lead-id]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const originalText = button.textContent;
+      button.disabled = true;
+      button.textContent = "Opening conversation…";
+      try{
+        const result = await resolveLeadConversation(button.dataset.privateLeadId);
+        if(result?.error || !result?.success || !result.user_id || !result.vehicle_id){
+          console.error("Private seller lead conversation resolution failed:", result?.error || "invalid result");
+          toast("This lead’s conversation could not be opened. Please try again.");
+          return;
+        }
+        sessionStorage.setItem("crmConversationLead", JSON.stringify({
+          user_id:result.user_id,
+          other_user_id:result.user_id,
+          vehicle_id:result.vehicle_id
+        }));
+        navigate("/messages");
+      }catch(error){
+        console.error("Private seller lead conversation failed:", error);
+        toast("This lead’s conversation could not be opened. Please try again.");
+      }finally{
+        if(button.isConnected){
+          button.disabled = false;
+          button.textContent = originalText;
+        }
+      }
+    });
+  });
+}catch(error){
+  console.error("Private Seller Leads failed to load:", error);
+  if(document.body.contains(list)){
+    list.innerHTML = `<div role="alert" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">Your leads couldn’t be loaded. Check your connection and try again.<button type="button" class="mt-3 block rounded-xl bg-white px-4 py-2 font-semibold text-slate-700 shadow-sm" onclick="loadPrivateSellerLeads()">Try again</button></div>`;
+  }
+}
+};
+
+async function loadPrivateSellerRecentBuyerActivity(){
+const list = document.getElementById("privateSellerBuyerActivityList");
+if(!list || !document.body.contains(list)) return;
+
+try{
+  const user = await getAuthUser();
+  if(!user){
+    list.closest("section")?.classList.add("hidden");
+    return;
+  }
+
+  const profile = await getUserProfile();
+  if(normalizeDashboardAccountType(profile?.account_type) !== "private" ||
+     String(window.__DASHBOARD_ACCOUNT_TYPE__ || "") !== "private"){
+    list.closest("section")?.classList.add("hidden");
+    return;
+  }
+
+  const [enquiriesResult, interestsResult, vehiclesResult] = await Promise.all([
+    supabase
+      .from("enquiries")
+      .select("id,user_id,seller_id,vehicle_id,name,created_at,lead_source,status")
+      .eq("seller_id", user.id)
+      .order("created_at", {ascending:false})
+      .limit(50),
+    supabase
+      .from("vehicle_interest")
+      .select("id,buyer_id,seller_id,vehicle_id,buyer_name,created_at")
+      .eq("seller_id", user.id)
+      .order("created_at", {ascending:false})
+      .limit(50),
+    supabase
+      .from("vehicles")
+      .select("id,make,model,variant,year")
+      .eq("seller_id", user.id)
+  ]);
+
+  if(enquiriesResult.error || interestsResult.error || vehiclesResult.error){
+    console.error("Private seller buyer activity query failed:",
+      enquiriesResult.error || interestsResult.error || vehiclesResult.error);
+    if(document.body.contains(list)){
+      list.innerHTML = `<div role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Recent buyer activity couldn’t be loaded. Please try again.</div>`;
+    }
+    return;
+  }
+
+  if(!document.body.contains(list)) return;
+
+  const vehicleById = new Map((vehiclesResult.data || []).map(vehicle => [String(vehicle.id), vehicle]));
+  const activity = [];
+  const interestKeys = new Set();
+  const interestEnquiryByKey = new Map();
+  const activityKey = (buyerId, vehicleId) =>
+    buyerId && vehicleId ? `${String(buyerId)}:${String(vehicleId)}` : "";
+  (enquiriesResult.data || []).forEach(enquiry => {
+    const isExpressInterestEnquiry = enquiry.lead_source === "vehicle_interest" ||
+      (!enquiry.lead_source && enquiry.status === "interested");
+    const key = isExpressInterestEnquiry
+      ? activityKey(enquiry.user_id, enquiry.vehicle_id)
+      : "";
+    if(key && !interestEnquiryByKey.has(key)) interestEnquiryByKey.set(key, enquiry);
+  });
+  const titleForVehicle = (vehicleId) => {
+    if(!vehicleId) return "Vehicle not specified";
+    const vehicle = vehicleById.get(String(vehicleId));
+    if(!vehicle) return "Vehicle listing unavailable";
+    const title = [vehicle.year, vehicle.make, vehicle.model, vehicle.variant]
+      .filter(value => value != null && String(value).trim())
+      .join(" ");
+    return title || "Vehicle details unavailable";
+  };
+
+  (interestsResult.data || []).forEach(interest => {
+    const key = activityKey(interest.buyer_id, interest.vehicle_id);
+    if(key && interestKeys.has(key)) return;
+    if(key) interestKeys.add(key);
+    activity.push({
+      id:`interest:${interest.id}`,
+      buyerId:interest.buyer_id,
+      vehicleId:interest.vehicle_id,
+      buyerName:interest.buyer_name || "Buyer",
+      vehicleTitle:titleForVehicle(interest.vehicle_id),
+      type:"Express Interest",
+      leadId:interestEnquiryByKey.get(key)?.id || null,
+      createdAt:interest.created_at
+    });
+  });
+
+  const representedInterestEnquiries = new Set();
+  (enquiriesResult.data || []).forEach(enquiry => {
+    const isExpressInterestEnquiry = enquiry.lead_source === "vehicle_interest" ||
+      (!enquiry.lead_source && enquiry.status === "interested");
+    if(isExpressInterestEnquiry){
+      const key = activityKey(enquiry.user_id, enquiry.vehicle_id);
+      if(key && (interestKeys.has(key) || representedInterestEnquiries.has(key))) return;
+      if(key) representedInterestEnquiries.add(key);
+      activity.push({
+        id:`interest-enquiry:${enquiry.id}`,
+        buyerId:enquiry.user_id,
+        vehicleId:enquiry.vehicle_id,
+        buyerName:enquiry.name || "Buyer",
+        vehicleTitle:titleForVehicle(enquiry.vehicle_id),
+        type:"Express Interest",
+        leadId:enquiry.id,
+        createdAt:enquiry.created_at
+      });
+      return;
+    }
+
+    /* Contact Seller enquiries have no lead_source. Leave other lead
+       sources (for example dealership CRM imports) out of this section. */
+    if(enquiry.lead_source && enquiry.lead_source !== "contact_seller") return;
+    activity.push({
+      id:`enquiry:${enquiry.id}`,
+      buyerId:enquiry.user_id,
+      vehicleId:enquiry.vehicle_id,
+      buyerName:enquiry.name || "Buyer",
+      vehicleTitle:titleForVehicle(enquiry.vehicle_id),
+      type:"Enquiry",
+      leadId:enquiry.id,
+      createdAt:enquiry.created_at
+    });
+  });
+
+  activity.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
+  const recentActivity = activity.slice(0, 8);
+
+  if(!recentActivity.length){
+    list.innerHTML = `<div class="rounded-xl border border-dashed border-slate-200 p-5 text-center text-sm text-slate-500">No enquiries or interested buyers yet.</div>`;
+    return;
+  }
+
+  list.innerHTML = recentActivity.map(item => {
+    const canOpenConversation = !!(item.leadId && item.buyerId && item.vehicleId);
+    const activityLabel = item.type === "Express Interest" ? "Interested" : item.type;
+    const activityBadgeClasses = activityLabel === "Interested"
+      ? "bg-orange-50 text-orange-800 ring-orange-200"
+      : "bg-slate-100 text-slate-700 ring-slate-200";
+    const createdDate = item.createdAt ? new Date(item.createdAt) : null;
+    const timeLabel = createdDate && !Number.isNaN(createdDate.getTime())
+      ? formatSATime(item.createdAt)
+      : "Date unavailable";
+    return `
+      <article class="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-2">
+            <h3 class="truncate font-semibold text-slate-900">${escapeHtmlAttr(item.buyerName)}</h3>
+            <span class="inline-flex items-center rounded-full px-3 py-1 text-xs font-bold ring-1 ${activityBadgeClasses}">${activityLabel}</span>
+          </div>
+          <p class="mt-1 break-words text-sm text-slate-600">${escapeHtmlAttr(item.vehicleTitle)}</p>
+          <time class="mt-1 block text-xs text-slate-500" datetime="${escapeHtmlAttr(item.createdAt || "")}">${escapeHtmlAttr(timeLabel)}</time>
+        </div>
+        ${canOpenConversation
+          ? `<button type="button" class="dashboard-primary-btn w-full justify-center sm:w-auto" data-private-activity-lead="${escapeHtmlAttr(item.leadId)}">Open Conversation</button>`
+          : `<button type="button" class="dashboard-primary-btn w-full justify-center opacity-60 sm:w-auto" disabled title="A matching enquiry and vehicle link are required to open a conversation">Conversation unavailable</button>`}
+      </article>
+    `;
+  }).join("");
+
+  list.querySelectorAll("[data-private-activity-lead]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const originalLabel = button.textContent;
+      button.disabled = true;
+      button.textContent = "Opening...";
+      try{
+        const result = await resolveLeadConversation(button.dataset.privateActivityLead);
+        if(result?.error || !result?.success || !result.user_id || !result.vehicle_id){
+          console.error("Private seller conversation handoff failed:", result?.error || "invalid result");
+          toast("Could not open this buyer conversation. Please try again.");
+          return;
+        }
+        sessionStorage.setItem("crmConversationLead", JSON.stringify({
+          user_id:result.user_id,
+          other_user_id:result.user_id,
+          vehicle_id:result.vehicle_id
+        }));
+        navigate("/messages");
+      }catch(error){
+        console.error("Could not open buyer conversation:", error);
+        toast("Could not open this conversation. Please try again.");
+      }finally{
+        if(button.isConnected){
+          button.disabled = false;
+          button.textContent = originalLabel;
+        }
+      }
+    });
+  });
+}catch(error){
+  console.error("Private seller buyer activity failed:", error);
+  if(document.body.contains(list)){
+    list.innerHTML = `<div role="alert" class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">Recent buyer activity couldn’t be loaded. Please try again.</div>`;
+  }
+}
+}
+
 async function loadLiveActivity(){
 
 const list =
@@ -25674,12 +26319,9 @@ const activity = [];
 LOAD RECENT ENQUIRIES
 ========================= */
 
-const { data:userData } =
-await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user) return;
-
-const user = userData.user;
+if(!user) return;
 
 const { data:enquiries } =
 await supabase
@@ -25807,12 +26449,9 @@ document.getElementById("mostViewedVehicle");
 
 if(!box || !document.body.contains(box)) return;
 
-const { data:userData } =
-await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user) return;
-
-const user = userData.user;
+if(!user) return;
 
 const { data:vehicles } =
 await supabase
@@ -26184,12 +26823,9 @@ document.getElementById("viewsChart");
 
 if(!chart) return;
 
-const { data:userData } =
-await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user) return;
-
-const user = userData.user;
+if(!user) return;
 
 const { data:vehicles } =
 await supabase
@@ -26735,14 +27371,11 @@ true;
 
 dashboardRealtimeStarted = true;
 
-const { data:userData } =
-await supabase.auth.getUser();
+const user = await getAuthUser();
 
-if(!userData?.user){
+if(!user){
 return;
 }
-
-const user = userData.user;
 
 /* =====================================
 GET DEALER VEHICLES
@@ -26835,6 +27468,10 @@ if(
 msg?.receiver_id === user.id ||
 msg?.sender_id === user.id
 ){
+
+if(!document.getElementById("kpiViews")){
+  scheduleDashboardUnreadMessageBadgeRefresh(user);
+}
 
 clearTimeout(dashboardRefreshTimer);
 

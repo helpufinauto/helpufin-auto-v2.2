@@ -2,12 +2,11 @@ import {
 
 supabase,
 getAuthUser,
+getUserProfile,
 
 getInboxConversations,
 getConversationThread,
 sendConversationMessage,
-markConversationRead,
-markMessageNotificationsRead,
 
 pinConversation,
 unpinConversation,
@@ -21,6 +20,7 @@ getMessageAttachments
 
 } from "../js/api.js";
 import { renderDashboardShell, renderDashboardPageHeading } from "./dashboard.js";
+import { toast } from "../js/ui.js";
 
 /* PHASE 6C — Messages reply draft persistence. Reuses the
    SAME shared user-scoped draftStore foundation with its
@@ -37,9 +37,15 @@ let realtimeChannel = null;
 let activeConversation = null;
 
 let threadLoading = false;
+const readUpdatesInFlight = new Set();
+const locallyHandledReadMessageIds = new Set();
+const observedIncomingMessageIds = new Set();
 
 let crmSearch = "";
 let crmFilter = "all";
+let senderDisplayName = "You";
+let currentMessagingUserId = null;
+const pendingMessagesByConversation = new Map();
 
 /* CRM "Message Lead" hand-off payload. Read
 once at page init (then removed from
@@ -639,6 +645,19 @@ async function initMessagesPage(){
 conversationPrefs =
 await getConversationPreferences();
 
+try{
+  const [authUser, profile] = await Promise.all([getAuthUser(), getUserProfile()]);
+  currentMessagingUserId = authUser?.id || null;
+  if(authUser) await window.refreshDashboardUnreadMessageBadge?.(authUser);
+  if(profile?.account_type === "dealer"){
+    senderDisplayName = profile.dealership_name || "Dealership";
+  }else{
+    senderDisplayName = [profile?.name, profile?.surname].filter(Boolean).join(" ") || authUser?.email || "You";
+  }
+}catch(profileError){
+  console.warn("Could not resolve message sender display name:", profileError);
+}
+
 await updatePresence({
 isOnline:true
 });
@@ -652,6 +671,7 @@ loadMessages() can use it. Kept in module
 state (pendingCrmHandoff) for retries. */
 
 let crmLead = null;
+let requestedConversation = null;
 
 try{
 
@@ -670,6 +690,13 @@ crmLead = null;
 
 pendingCrmHandoff = crmLead;
 
+try{
+  requestedConversation = JSON.parse(sessionStorage.getItem("hufaOpenConversation") || "null");
+}catch(error){
+  requestedConversation = null;
+}
+if(requestedConversation) sessionStorage.removeItem("hufaOpenConversation");
+
 if(crmLead){
 
 sessionStorage.removeItem(
@@ -679,6 +706,18 @@ sessionStorage.removeItem(
 }
 
 await loadMessages();
+
+if(requestedConversation?.vehicle_id && requestedConversation?.other_user_id){
+  const requestedIndex = (window.currentConversations || []).findIndex(c =>
+    String(c.latest?.vehicle_id) === String(requestedConversation.vehicle_id) &&
+    String(c.otherUser) === String(requestedConversation.other_user_id)
+  );
+  if(requestedIndex >= 0){
+    openConversation(requestedIndex);
+  }else{
+    toast("That conversation could not be found. It may not have any messages yet.");
+  }
+}
 
 if(crmLead){
 
@@ -723,7 +762,7 @@ String(crmLead.vehicle_id)
 &&
 
 String(c.otherUser) ===
-String(crmLead.user_id)
+String(crmLead.other_user_id || crmLead.user_id)
 
 );
 
@@ -981,6 +1020,7 @@ realtimeChannel
 }
 
 let realtimeRefreshTimeout;
+let realtimeUnreadCountRefreshPending = false;
 
 realtimeChannel =
 supabase
@@ -992,7 +1032,40 @@ event:"*",
 schema:"public",
 table:"messages"
 },
-async ()=>{
+async (payload)=>{
+
+const messageRow = payload?.new || {};
+if(payload?.eventType === "UPDATE" &&
+   String(messageRow.receiver_id) === String(currentMessagingUserId) &&
+   readUpdatesInFlight.has(messageConversationKey(messageRow.sender_id, messageRow.vehicle_id))){
+  return;
+}
+if(payload?.eventType === "INSERT" &&
+   String(messageRow.receiver_id) === String(currentMessagingUserId) &&
+   messageRow.is_read === false && messageRow.id &&
+   !observedIncomingMessageIds.has(String(messageRow.id))){
+  observedIncomingMessageIds.add(String(messageRow.id));
+  if(observedIncomingMessageIds.size > 500){
+    observedIncomingMessageIds.delete(observedIncomingMessageIds.values().next().value);
+  }
+  window.adjustDashboardUnreadMessageBadge?.(1);
+}
+
+if(payload?.eventType === "UPDATE" && messageRow.id &&
+   locallyHandledReadMessageIds.has(String(messageRow.id))){
+  locallyHandledReadMessageIds.delete(String(messageRow.id));
+  return;
+}
+
+if(payload?.eventType === "UPDATE" &&
+   String(messageRow.receiver_id) === String(currentMessagingUserId)){
+  realtimeUnreadCountRefreshPending = true;
+}
+
+if(payload?.eventType === "INSERT" &&
+   String(payload.new?.sender_id) === String(currentMessagingUserId)){
+  return;
+}
 
 clearTimeout(
 realtimeRefreshTimeout
@@ -1001,6 +1074,11 @@ realtimeRefreshTimeout
 realtimeRefreshTimeout =
 setTimeout(
 async ()=>{
+
+if(realtimeUnreadCountRefreshPending){
+  realtimeUnreadCountRefreshPending = false;
+  window.refreshDashboardUnreadMessageBadge?.();
+}
 
 await loadMessages(true);
 
@@ -1071,7 +1149,7 @@ String(crmHandoff.vehicle_id)
 &&
 
 String(c.otherUser) ===
-String(crmHandoff.user_id)
+String(crmHandoff.other_user_id || crmHandoff.user_id)
 
 );
 
@@ -1092,14 +1170,22 @@ if(authUser){
    seller_id + vehicle_id) the messaging
    system already uses. Read-only. */
 
-const { data:crmConversation } =
-await supabase
-.from("conversations")
-.select("id,buyer_id,seller_id,vehicle_id,created_at")
-.eq("buyer_id", crmHandoff.user_id)
-.eq("seller_id", authUser.id)
-.eq("vehicle_id", crmHandoff.vehicle_id)
-.maybeSingle();
+let conversationQuery = supabase
+  .from("conversations")
+  .select("id,buyer_id,seller_id,vehicle_id,created_at");
+
+if(crmHandoff.conversation_id){
+  conversationQuery = conversationQuery
+    .eq("id", crmHandoff.conversation_id)
+    .eq("buyer_id", authUser.id);
+}else{
+  conversationQuery = conversationQuery
+    .eq("buyer_id", crmHandoff.user_id)
+    .eq("seller_id", authUser.id)
+    .eq("vehicle_id", crmHandoff.vehicle_id);
+}
+
+const { data:crmConversation } = await conversationQuery.maybeSingle();
 
 if(loadToken !== loadSequence){
 return;
@@ -1110,7 +1196,7 @@ if(crmConversation){
 const { data:crmVehicle } =
 await supabase
 .from("vehicles")
-.select("id,make,model,year,price,image_url")
+.select("id,make,model,variant,year,price,image_url,images")
 .eq("id", crmConversation.vehicle_id)
 .maybeSingle();
 
@@ -1151,7 +1237,9 @@ is_read:true
 unread:0,
 
 otherUser:
-crmConversation.buyer_id
+String(authUser.id) === String(crmConversation.buyer_id)
+  ? crmConversation.seller_id
+  : crmConversation.buyer_id
 
 });
 
@@ -1296,22 +1384,12 @@ CRM SORTING
 conversations =
 conversations.sort((a,b)=>{
 
-/* PINNED FIRST */
-if(a.isPinned && !b.isPinned){
-return -1;
-}
-
-if(!a.isPinned && b.isPinned){
-return 1;
-}
-
-const scoreA =
-getLeadScore(a);
-
-const scoreB =
-getLeadScore(b);
-
-return scoreB - scoreA;
+const timeA = new Date(a.latest?.created_at || 0).getTime();
+const timeB = new Date(b.latest?.created_at || 0).getTime();
+if(timeA !== timeB) return timeB - timeA;
+if(a.isPinned && !b.isPinned) return -1;
+if(!a.isPinned && b.isPinned) return 1;
+return 0;
 
 });
 
@@ -1422,7 +1500,7 @@ return `
 message-conversation-card
 msg-row
 ${c.unread > 0 ? 'message-unread-card' : ''}
-">
+" data-conversation-index="${index}">
 
 <div class="msg-row-top">
 
@@ -1752,6 +1830,41 @@ hour12:false
 
 }
 
+function escapeMessageHtml(value){
+  return String(value ?? "").replace(/[&<>"']/g, char => ({
+    "&":"&amp;", "<":"&lt;", ">":"&gt;", "\"":"&quot;", "'":"&#39;"
+  })[char]);
+}
+
+function getMessageVehicleImage(vehicle){
+  let images = vehicle?.images;
+  if(typeof images === "string"){
+    try{ images = JSON.parse(images); }catch(error){ images = []; }
+  }
+  return vehicle?.image_url || (Array.isArray(images) ? images[0] : "") || "";
+}
+
+function messageConversationKey(otherUserId, vehicleId){
+  return `${String(otherUserId)}_${String(vehicleId)}`;
+}
+
+function renderPendingMessage(item){
+  const failed = item.status === "failed";
+  return `<div id="optimistic-message-${item.clientId}" class="message-bubble message-sent msg-optimistic-message" data-client-message-id="${item.clientId}">
+    <div class="message-bubble-text">${escapeMessageHtml(item.text)}</div>
+    <div class="message-bubble-footer">
+      <div class="message-bubble-time">${escapeMessageHtml(formatSATime(item.created_at))}</div>
+      <div class="message-status ${failed ? "msg-send-failed" : "msg-send-pending"}">
+        ${failed ? `Failed to send <button type="button" class="msg-retry-send" onclick="retryOptimisticMessage('${item.clientId}')">Retry</button>` : "Sending…"}
+      </div>
+    </div>
+  </div>`;
+}
+
+function pendingMessagesFor(otherUserId, vehicleId){
+  return pendingMessagesByConversation.get(messageConversationKey(otherUserId, vehicleId)) || [];
+}
+
 function getLeadScore(conversation){
 
 let score = 0;
@@ -1866,6 +1979,59 @@ conversation.latest?.vehicle_id;
 
 const otherUser =
 conversation.otherUser;
+const readUpdateKey = messageConversationKey(otherUser, vehicleId);
+if(readUpdatesInFlight.has(readUpdateKey)) return;
+readUpdatesInFlight.add(readUpdateKey);
+const markingRead = conversation.unread > 0;
+const priorUnreadCount = Number(conversation.unread) || 0;
+const localUnreadMessages = (conversation.messages || []).filter(message =>
+  String(message.receiver_id) === String(user.id) && !message.is_read
+);
+let optimisticReadApplied = false;
+
+function syncReadUi(){
+  conversation.unread = Math.max(0, conversation.unread || 0);
+  const row = document.querySelector(`.msg-row[data-conversation-index="${index}"]`);
+  if(row){
+    row.classList.toggle("message-unread-card", conversation.unread > 0);
+    const status = row.querySelector(".msg-row-status");
+    if(status){
+      status.className = `msg-row-status ${conversation.unread > 0 ? "msg-row-status-unread" : "msg-row-status-read"}`;
+      status.innerHTML = conversation.unread > 0
+        ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><div class="message-unread-badge msg-row-badge">${conversation.unread}</div>`
+        : `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Read</span>`;
+    }
+    const action = row.querySelector(`button[onclick="toggleConversationRead(${index})"]`);
+    if(action) action.textContent = conversation.unread > 0 ? "Mark Read" : "Mark Unread";
+    if(crmFilter === "unread" && conversation.unread <= 0) row.classList.add("hidden");
+  }
+  const threadPanel = document.getElementById(`conversation-${index}`);
+  if(threadPanel){
+    threadPanel.querySelectorAll(".message-unread-divider").forEach(divider=>divider.remove());
+    if(conversation.unread > 0){
+      const firstUnread = (conversation.messages || []).find(message =>
+        String(message.receiver_id) === String(user.id) && !message.is_read
+      );
+      const messageNode = firstUnread?.id
+        ? threadPanel.querySelector(`[data-message-id="${firstUnread.id}"]`)
+        : null;
+      if(messageNode){
+        messageNode.insertAdjacentHTML("beforebegin", '<div class="message-unread-divider"><span>Unread Messages</span></div>');
+      }
+    }
+  }
+}
+
+if(markingRead){
+  localUnreadMessages.forEach(message => { message.is_read = true; });
+  localUnreadMessages.forEach(message => {
+    if(message.id) locallyHandledReadMessageIds.add(String(message.id));
+  });
+  conversation.unread = 0;
+  window.adjustDashboardUnreadMessageBadge?.(-priorUnreadCount);
+  syncReadUi();
+  optimisticReadApplied = true;
+}
 
 /* Root cause of the "Mark Read does nothing" bug:
 the api.js markConversationRead() / markMessageNotificationsRead()
@@ -1925,7 +2091,7 @@ writeSession = refreshedSession;
 
 }
 
-if(conversation.unread > 0){
+if(markingRead){
 
 /* MARK AS READ — all incoming messages for this
 conversation (incoming message → current user). */
@@ -1941,70 +2107,31 @@ is_read:true
 .eq("vehicle_id", vehicleId)
 .eq("sender_id", otherUser)
 .eq("receiver_id", user.id)
+.eq("is_read", false)
 .select("id");
 
 if(readError){
 throw readError;
 }
 
-/* VERIFY PERSISTENCE — re-read what the DB says,
-never trust the UPDATE response alone. If any
-incoming message is still is_read=false the
-UPDATE was silently filtered (RLS / identifier
-mismatch) even without an explicit error. */
-const { data:stillUnread, error:verifyError } =
-await supabase
-.from("messages")
-.select("id")
-.eq("vehicle_id", vehicleId)
-.eq("sender_id", otherUser)
-.eq("receiver_id", user.id)
-.eq("is_read", false);
-
-if(verifyError){
-throw verifyError;
+const confirmedIds = new Set((readRows || []).map(row => String(row.id)));
+if(priorUnreadCount > 0 && confirmedIds.size === 0){
+  throw new Error("MARK_READ_DID_NOT_PERSIST");
 }
-
-if(stillUnread?.length){
-
-const persistErr =
-new Error("MARK_READ_DID_NOT_PERSIST");
-
-persistErr.detail =
-`${readRows?.length || 0} row(s) matched but ${stillUnread.length} incoming message(s) remain is_read=false`;
-
-console.error(
-"[messages] Mark Read did NOT persist:",
-{
-vehicleId,
-otherUser,
-matchedRows: readRows?.length || 0,
-stillUnreadIds:
-stillUnread.map(r=>r.id)
-}
-);
-
-throw persistErr;
-
-}
-
-/* Also clear related message notifications so the
-badge state stays consistent (non-fatal if it fails). */
-try{
-
-await markMessageNotificationsRead({
-otherUserId: otherUser,
-vehicleId
+localUnreadMessages.forEach(message => {
+  if(!confirmedIds.has(String(message.id))) message.is_read = false;
+  if(!confirmedIds.has(String(message.id))) locallyHandledReadMessageIds.delete(String(message.id));
 });
-
-}catch(notifErr){
-
-console.error(
-"[messages] markMessageNotificationsRead:",
-notifErr
-);
-
+confirmedIds.forEach(id => {
+  locallyHandledReadMessageIds.add(id);
+  setTimeout(()=>locallyHandledReadMessageIds.delete(id), 3000);
+});
+const confirmedCount = confirmedIds.size;
+conversation.unread = Math.max(0, priorUnreadCount - confirmedCount);
+if(priorUnreadCount !== confirmedCount){
+  window.adjustDashboardUnreadMessageBadge?.(priorUnreadCount - confirmedCount);
 }
+syncReadUi();
 
 }else{
 
@@ -2027,6 +2154,8 @@ throw selError;
 }
 
 if(latestMsg?.id){
+
+locallyHandledReadMessageIds.add(String(latestMsg.id));
 
 const { data:unreadRows, error:unreadError } =
 await supabase
@@ -2070,11 +2199,26 @@ throw new Error("MARK_UNREAD_DID_NOT_PERSIST");
 
 }
 
+window.adjustDashboardUnreadMessageBadge?.(1);
+conversation.unread = 1;
+const unreadMessage = (conversation.messages || []).find(message => String(message.id) === String(latestMsg.id));
+if(unreadMessage) unreadMessage.is_read = false;
+setTimeout(()=>locallyHandledReadMessageIds.delete(String(latestMsg.id)), 3000);
+syncReadUi();
+
 }
 
 }
 
 }catch(err){
+
+if(optimisticReadApplied){
+  localUnreadMessages.forEach(message => { message.is_read = false; });
+  localUnreadMessages.forEach(message => locallyHandledReadMessageIds.delete(String(message.id)));
+  conversation.unread = priorUnreadCount;
+  window.adjustDashboardUnreadMessageBadge?.(priorUnreadCount);
+  syncReadUi();
+}
 
 /* Never silently continue on failure — surface the actual
 error, identifiers and PostgREST code/hint so the exact
@@ -2094,7 +2238,7 @@ message: err?.message || String(err)
 
 /* A read-state change that fails must never look
 like a no-op click — tell the user explicitly. */
-alert(
+toast(
 "Could not update read state" +
 (err?.code ? ` (${err.code})` : "") +
 ": " +
@@ -2102,11 +2246,11 @@ alert(
 );
 
 }finally{
+readUpdatesInFlight.delete(readUpdateKey);
 
-/* Always re-render from the real persisted conversation
-state so the badge, indicator, button label and Unread
-filter reflect what actually happened. */
-await loadMessages();
+/* Mark Read already patched the open inbox and shared badge in place.
+   Mark Unread still reloads so its latest-message state is re-read. */
+if(!markingRead) await loadMessages();
 
 }
 
@@ -2232,6 +2376,106 @@ rowIndex === selectedIndex
 
 }
 
+function syncConversationUnreadRow(conversation){
+  const index = (window.currentConversations || []).indexOf(conversation);
+  if(index < 0) return;
+  const row = document.querySelector(`.msg-row[data-conversation-index="${index}"]`);
+  if(!row) return;
+  const unread = Number(conversation.unread) || 0;
+  row.classList.toggle("message-unread-card", unread > 0);
+  const status = row.querySelector(".msg-row-status");
+  if(status){
+    status.className = `msg-row-status ${unread > 0 ? "msg-row-status-unread" : "msg-row-status-read"}`;
+    status.innerHTML = unread > 0
+      ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><div class="message-unread-badge msg-row-badge">${unread}</div>`
+      : `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Read</span>`;
+  }
+  const action = row.querySelector(`button[onclick="toggleConversationRead(${index})"]`);
+  if(action) action.textContent = unread > 0 ? "Mark Read" : "Mark Unread";
+  if(crmFilter === "unread" && unread <= 0) row.classList.add("hidden");
+}
+
+async function markIncomingMessagesReadOnOpen(conversation, thread){
+  const user = currentMessagingUserId
+    ? { id:currentMessagingUserId }
+    : await getAuthUser();
+  if(!user || !conversation) return false;
+  conversation.messages = thread || conversation.messages || [];
+
+  const unreadIds = (thread || [])
+    .filter(message =>
+      String(message.receiver_id) === String(user.id) &&
+      !message.is_read &&
+      message.id
+    )
+    .map(message => message.id);
+  if(!unreadIds.length) return true;
+
+  const vehicleId = conversation.latest?.vehicle_id || "general";
+  const key = messageConversationKey(conversation.otherUser, vehicleId);
+  if(readUpdatesInFlight.has(key)) return false;
+  readUpdatesInFlight.add(key);
+
+  const updatedSet = new Set(unreadIds.map(String));
+  (thread || []).forEach(message => {
+    if(updatedSet.has(String(message.id))) message.is_read = true;
+  });
+  conversation.unread = Math.max(0, (conversation.unread || 0) - unreadIds.length);
+  syncConversationUnreadRow(conversation);
+  window.adjustDashboardUnreadMessageBadge?.(-unreadIds.length);
+  unreadIds.forEach(id => locallyHandledReadMessageIds.add(String(id)));
+
+  try{
+    const { data:updatedRows, error } = await supabase
+      .from("messages")
+      .update({ is_read:true })
+      .eq("receiver_id", user.id)
+      .in("id", unreadIds)
+      .select("id");
+
+    const updatedIds = new Set((updatedRows || []).map(row => String(row.id)));
+    const allUpdated = !error && unreadIds.every(id => updatedIds.has(String(id)));
+    if(!allUpdated){
+      console.error("Could not mark opened conversation read:", {
+        vehicleId:conversation.latest.vehicle_id,
+        otherUser:conversation.otherUser,
+        receiverId:user.id,
+        requestedIds:unreadIds,
+        updatedIds:[...updatedIds],
+        error:error || null
+      });
+    }
+
+    const missedIds = unreadIds.filter(id => !updatedIds.has(String(id)));
+    if(missedIds.length){
+      missedIds.forEach(id => {
+        const message = (thread || []).find(item => String(item.id) === String(id));
+        if(message) message.is_read = false;
+        locallyHandledReadMessageIds.delete(String(id));
+      });
+      conversation.unread = (conversation.unread || 0) + missedIds.length;
+      syncConversationUnreadRow(conversation);
+      window.adjustDashboardUnreadMessageBadge?.(missedIds.length);
+      toast("Some messages could not be marked as read. Please try again.");
+    }
+    unreadIds.forEach(id => setTimeout(()=>locallyHandledReadMessageIds.delete(String(id)), 3000));
+    return allUpdated;
+  }catch(error){
+    (thread || []).forEach(message => {
+      if(updatedSet.has(String(message.id))) message.is_read = false;
+    });
+    conversation.unread = (conversation.unread || 0) + unreadIds.length;
+    syncConversationUnreadRow(conversation);
+    window.adjustDashboardUnreadMessageBadge?.(unreadIds.length);
+    unreadIds.forEach(id => locallyHandledReadMessageIds.delete(String(id)));
+    console.error("Could not mark opened conversation read:", error);
+    toast("Could not mark messages as read. They may still appear unread.");
+    return false;
+  }finally{
+    readUpdatesInFlight.delete(key);
+  }
+}
+
 window.openConversation =
 async function(index, preserve=false){
 
@@ -2317,6 +2561,20 @@ conversation.otherUser
 
 });
 
+const pendingKey = messageConversationKey(conversation.otherUser, conversation.latest.vehicle_id);
+const pendingForThread = pendingMessagesFor(conversation.otherUser, conversation.latest.vehicle_id);
+if(pendingForThread.length && currentMessagingUserId){
+  const remainingPending = pendingForThread.filter(pending =>
+    !thread.some(message =>
+      String(message.sender_id) === String(currentMessagingUserId) &&
+      String(message.message || "") === String(pending.text) &&
+      Math.abs(new Date(message.created_at || 0).getTime() - new Date(pending.created_at).getTime()) < 120000
+    )
+  );
+  if(remainingPending.length) pendingMessagesByConversation.set(pendingKey, remainingPending);
+  else pendingMessagesByConversation.delete(pendingKey);
+}
+
 const attachments =
 await getMessageAttachments(
 
@@ -2324,38 +2582,46 @@ thread.map(m=>m.id)
 
 );
 
+let conversationPartnerName = "Conversation partner";
+try{
+  const { data:partnerProfile } = await supabase
+    .from("profiles")
+    .select("name,surname,dealership_name,account_type")
+    .eq("id", conversation.otherUser)
+    .maybeSingle();
+  conversationPartnerName = partnerProfile?.account_type === "dealer"
+    ? (partnerProfile.dealership_name || "Dealership")
+    : ([partnerProfile?.name, partnerProfile?.surname].filter(Boolean).join(" ") || "Conversation partner");
+}catch(error){
+  console.warn("Could not load conversation participant profile:", error);
+}
+
 /* Only persist read-state on a genuine user
 open — NOT on preserve-reopens after list
 refreshes (those already had it marked,
 and re-calling would duplicate API calls
 and re-trigger realtime refreshes) */
 if(!preserve){
-
-await markConversationRead({
-
-vehicleId:
-conversation.latest.vehicle_id,
-
-otherUserId:
-conversation.otherUser
-
-});
-
-await markMessageNotificationsRead({
-
-otherUserId:
-conversation.otherUser,
-
-vehicleId:
-conversation.latest.vehicle_id
-
-});
-
+  /* Start the batched read write optimistically; render the thread while
+     Supabase confirms it so opening a chat never waits on the write. */
+  markIncomingMessagesReadOnOpen(conversation, thread);
 }
 
 
 threadBox.innerHTML = `
 <div class="msg-thread-card msg-thread-active">
+
+<aside class="msg-vehicle-preview">
+${getMessageVehicleImage(conversation.vehicle)
+  ? `<img class="msg-vehicle-preview-image" src="${escapeMessageHtml(getMessageVehicleImage(conversation.vehicle))}" alt="${escapeMessageHtml([conversation.vehicle?.make, conversation.vehicle?.model].filter(Boolean).join(" "))}" onerror="this.classList.add('msg-vehicle-image-unavailable');this.removeAttribute('src')">`
+  : `<div class="msg-vehicle-preview-image msg-vehicle-image-unavailable" role="img" aria-label="Vehicle image unavailable">Image unavailable</div>`}
+<div class="msg-vehicle-preview-details">
+<p class="msg-vehicle-preview-title">${escapeMessageHtml([conversation.vehicle?.make, conversation.vehicle?.model].filter(Boolean).join(" ") || "Vehicle unavailable")}</p>
+<p>${escapeMessageHtml([conversation.vehicle?.year, conversation.vehicle?.variant].filter(Boolean).join(" · ") || "Vehicle details unavailable")}</p>
+<p class="msg-vehicle-preview-price">${conversation.vehicle?.price != null ? `R ${Number(conversation.vehicle.price).toLocaleString()}` : "Price unavailable"}</p>
+${conversation.vehicle?.id ? `<a class="btn btn-dark btn-sm" data-link href="/vehicle/${encodeURIComponent(conversation.vehicle.id)}">View Vehicle</a>` : ""}
+</div>
+</aside>
 
 <div class="msg-chat-header">
 
@@ -2365,10 +2631,7 @@ ${(conversation.vehicle?.make || "B").charAt(0).toUpperCase()}
 
 <div class="min-w-0">
 
-<p class="msg-chat-title">
-${conversation.vehicle?.make || ""}
-${conversation.vehicle?.model || ""}
-</p>
+<p class="msg-chat-title">Conversation with ${escapeMessageHtml(conversationPartnerName)}</p>
 
 <p class="msg-chat-sub">
 ${conversation.vehicle?.year || ""}
@@ -2611,6 +2874,8 @@ ${m.is_read ? 'Seen' : 'Sent'}
 `;
 }).join("")}
 
+${pendingMessagesFor(conversation.otherUser, conversation.latest?.vehicle_id).map(renderPendingMessage).join("")}
+
 </div>
 
 <div class="message-compose-shell msg-compose" id="composeShell-${index}">
@@ -2628,13 +2893,13 @@ window.handleTyping(${index})
 
 <div class="msg-compose-actions">
 
-<span class="msg-compose-hint">Reply as dealer</span>
+<span class="msg-compose-hint">Sending as ${escapeMessageHtml(senderDisplayName)}</span>
 
 <button
 onclick="sendReply(${index})"
 class="btn btn-gold btn-sm">
 
-Send Reply
+Send Message
 
 </button>
 
@@ -2644,6 +2909,10 @@ Send Reply
 
 </div>
 `;
+const threadBody = threadBox.querySelector(".message-thread-shell");
+if(threadBody){
+  threadBody.scrollTop = threadBody.scrollHeight;
+}
 if(!preserve){
 
 threadBox.scrollIntoView({
@@ -2768,7 +3037,7 @@ document.body.style.overflow =
 
 
 window.sendReply =
-async function(index){
+async function(index, retryClientId=null){
 
 const conversation =
 window.currentConversations[index];
@@ -2782,8 +3051,11 @@ document.getElementById(
 `replyBox-${index}`
 );
 
-const message =
-input.value.trim();
+const pendingList = pendingMessagesFor(conversation.otherUser, conversation.latest.vehicle_id);
+let pending = retryClientId
+  ? pendingList.find(item => item.clientId === retryClientId)
+  : null;
+const message = pending ? pending.text : input.value.trim();
 
 if(!message){
 return;
@@ -2800,9 +3072,34 @@ if(sendButton){
 sendButton.disabled = true;
 }
 
+if(!pending){
+  pending = {
+    clientId:globalThis.crypto?.randomUUID?.() || `msg-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    text:message,
+    status:"sending",
+    created_at:new Date().toISOString()
+  };
+  pendingList.push(pending);
+  pendingMessagesByConversation.set(
+    messageConversationKey(conversation.otherUser, conversation.latest.vehicle_id),
+    pendingList
+  );
+}else{
+  pending.status = "sending";
+}
 
-const result =
-await sendConversationMessage({
+const threadBody = document.querySelector(`#conversation-${index} .message-thread-shell`);
+const existingPendingNode = document.getElementById(`optimistic-message-${pending.clientId}`);
+if(existingPendingNode){
+  existingPendingNode.outerHTML = renderPendingMessage(pending);
+}else if(threadBody){
+  threadBody.insertAdjacentHTML("beforeend", renderPendingMessage(pending));
+}
+if(threadBody) threadBody.scrollTop = threadBody.scrollHeight;
+
+let result;
+try{
+result = await sendConversationMessage({
 
 receiverId:
 conversation.otherUser,
@@ -2816,6 +3113,16 @@ phone:
 conversation.latest.phone || ""
 
 });
+}catch(sendError){
+  console.error("Message send failed:", sendError);
+  pending.status = "failed";
+  const failedNode = document.getElementById(`optimistic-message-${pending.clientId}`);
+  if(failedNode) failedNode.outerHTML = renderPendingMessage(pending);
+  input.disabled = false;
+  if(sendButton) sendButton.disabled = false;
+  toast("Message could not be sent. Your text is still here; please retry.");
+  return;
+}
 
 input.disabled = false;
 
@@ -2823,14 +3130,46 @@ if(sendButton){
 sendButton.disabled = false;
 }
 
-if(result?.error){
-
-alert(
-"Failed to send message"
-);
+if(result?.error || !result?.success){
+pending.status = "failed";
+const failedNode = document.getElementById(`optimistic-message-${pending.clientId}`);
+if(failedNode) failedNode.outerHTML = renderPendingMessage(pending);
+toast("Message could not be sent. Your text is still here; please retry.");
 
 return;
 
+}
+
+toast("Message sent successfully");
+
+pending.status = "sent";
+const confirmedMessage = result.message;
+const confirmedNode = document.getElementById(`optimistic-message-${pending.clientId}`);
+if(confirmedNode){
+  confirmedNode.id = `message-${confirmedMessage?.id || pending.clientId}`;
+  confirmedNode.dataset.messageId = confirmedMessage?.id || "";
+  const timeNode = confirmedNode.querySelector(".message-bubble-time");
+  if(timeNode) timeNode.textContent = formatSATime(confirmedMessage?.created_at || new Date().toISOString());
+  const statusNode = confirmedNode.querySelector(".message-status");
+  if(statusNode){
+    statusNode.className = `message-status ${confirmedMessage?.is_read ? "seen" : "sent"}`;
+    statusNode.textContent = confirmedMessage?.is_read ? "Seen" : "Sent";
+  }
+  confirmedNode.classList.remove("msg-optimistic-message");
+}
+const pendingIndex = pendingList.findIndex(item => item.clientId === pending.clientId);
+if(pendingIndex >= 0) pendingList.splice(pendingIndex, 1);
+if(!pendingList.length){
+  pendingMessagesByConversation.delete(messageConversationKey(conversation.otherUser, conversation.latest.vehicle_id));
+}
+conversation.messages = [...(conversation.messages || []), confirmedMessage].filter(Boolean);
+conversation.latest = confirmedMessage || conversation.latest;
+const row = document.querySelector(`[data-conversation-index="${index}"]`);
+if(row){
+  const preview = row.querySelector(".msg-row-preview");
+  const timestamp = row.querySelector(".msg-row-time");
+  if(preview) preview.textContent = confirmedMessage?.message || message;
+  if(timestamp) timestamp.textContent = formatSATime(confirmedMessage?.created_at || new Date().toISOString());
 }
 
 /* RESET */
@@ -2849,8 +3188,15 @@ conversation.latest?.vehicle_id
 )
 );
 
-await loadMessages(true);
+};
 
+window.retryOptimisticMessage = function(clientId){
+  for(let index=0; index<(window.currentConversations || []).length; index++){
+    const conversation = window.currentConversations[index];
+    if(pendingMessagesFor(conversation.otherUser, conversation.latest?.vehicle_id).some(item => item.clientId === clientId)){
+      return window.sendReply(index, clientId);
+    }
+  }
 };
 
 /* =========================================
