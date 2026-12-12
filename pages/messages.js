@@ -35,6 +35,8 @@ import {
 
 let realtimeChannel = null;
 let activeConversation = null;
+const threadScrollPositions = new Map();
+let searchDebounceTimer = null;
 
 let threadLoading = false;
 const readUpdatesInFlight = new Set();
@@ -388,7 +390,7 @@ ${renderDashboardShell({
 
 ${renderDashboardPageHeading("messages")}
 
-<div class="card p-4 md:p-5 mb-4">
+<div class="card p-4 md:p-5 mb-4 msg-toolbar-card">
 
 <div class="
 msg-toolbar
@@ -426,11 +428,11 @@ aria-label="Clear search"
 
 <div class="crm-filter-row msg-filter-row">
 
-<button class="crm-filter-btn active" data-filter="all">All</button>
+<button class="crm-filter-btn active" data-filter="all" aria-pressed="true">All</button>
 
-<button class="crm-filter-btn" data-filter="unread">Unread</button>
+<button class="crm-filter-btn" data-filter="unread" aria-pressed="false">Unread</button>
 
-<button class="crm-filter-btn" data-filter="pinned">Pinned</button>
+<button class="crm-filter-btn" data-filter="pinned" aria-pressed="false">Pinned</button>
 
 </div>
 
@@ -885,14 +887,14 @@ if(search){
 
 search.addEventListener(
 "input",
-async (e)=>{
+e=>{
 
 crmSearch =
 e.target.value.toLowerCase();
 
 updateSearchClearState();
-
-await loadMessages();
+clearTimeout(searchDebounceTimer);
+searchDebounceTimer = setTimeout(()=>loadMessages(), 260);
 
 }
 );
@@ -911,6 +913,7 @@ search.value = "";
 
 updateSearchClearState();
 
+clearTimeout(searchDebounceTimer);
 await loadMessages();
 
 search.focus();
@@ -941,12 +944,14 @@ document
 b.classList.remove(
 "active"
 );
+b.setAttribute("aria-pressed", "false");
 
 });
 
 btn.classList.add(
 "active"
 );
+btn.setAttribute("aria-pressed", "true");
 
 crmFilter =
 btn.dataset.filter;
@@ -996,11 +1001,11 @@ document.getElementById(
 
 if(search){
 search.value = "";
-search.focus();
 }
 
 updateSearchClearState();
 
+clearTimeout(searchDebounceTimer);
 await loadMessages();
 
 };
@@ -1096,12 +1101,67 @@ await loadMessages(true);
 LOAD CONVERSATIONS
 ========================================= */
 
+function messageParticipantName(conversation){
+  const profile = conversation?.otherProfile || {};
+  const name = profile.account_type === "dealer"
+    ? (profile.dealership_name || "Dealership")
+    : [profile.name, profile.surname].filter(Boolean).join(" ");
+  return name || "Buyer";
+}
+
+function messageParticipantInitials(conversation){
+  const name = messageParticipantName(conversation);
+  return name.split(/\s+/).filter(Boolean).slice(0, 2)
+    .map(part => part.charAt(0).toUpperCase()).join("") || "B";
+}
+
+function captureActiveThreadScroll(){
+  if(!activeConversation) return;
+  const key = messageConversationKey(activeConversation.otherUserId, activeConversation.vehicleId);
+  const panel = [...document.querySelectorAll('[id^="conversation-"]')]
+    .find(element => !element.classList.contains("hidden"));
+  const history = panel?.querySelector(".message-thread-shell");
+  if(!history) return;
+  const atBottom = history.scrollHeight - history.scrollTop - history.clientHeight < 48;
+  threadScrollPositions.set(key, {top:history.scrollTop, atBottom});
+}
+
+function setMobileChatOpen(open){
+  const page = document.querySelector(".msg-page");
+  if(!page) return;
+  page.classList.toggle("msg-mobile-chat-open", Boolean(open) && window.innerWidth <= 760);
+}
+
+window.backToConversations = function(){
+  captureActiveThreadScroll();
+  setMobileChatOpen(false);
+  const activeRow = document.querySelector(".msg-row-active .msg-row-select");
+  if(activeRow) activeRow.focus({preventScroll:true});
+};
+
+window.retryMessagesLoad = function(){
+  return loadMessages();
+};
+
 async function loadMessages(isRealtime=false){
+
+captureActiveThreadScroll();
 
 const loadToken = ++loadSequence;
 
-let conversations =
-await getInboxConversations();
+let conversations;
+try{
+  conversations = await getInboxConversations({throwOnError:true});
+}catch(inboxError){
+  if(loadToken !== loadSequence) return;
+  console.error("Messages inbox could not be loaded:", inboxError);
+  setMobileChatOpen(false);
+  const box = document.getElementById("messagesContainer");
+  if(box){
+    box.innerHTML = `<div class="msg-error-state" role="alert"><strong>Messages couldn’t be loaded</strong><p>Check your connection, then try again.</p><button type="button" class="btn btn-dark btn-sm" onclick="retryMessagesLoad()">Try again</button></div>`;
+  }
+  return;
+}
 
 /* A newer load was started while this one
 was in flight — discard this stale result */
@@ -1251,6 +1311,31 @@ String(authUser.id) === String(crmConversation.buyer_id)
 
 }
 
+/* CRM handoffs can add a canonical conversation that has no message rows,
+   so it is not included in the inbox helper's participant profile lookup. */
+const missingProfileIds = [...new Set(conversations
+  .filter(conversation => !conversation.otherProfile && conversation.otherUser)
+  .map(conversation => String(conversation.otherUser)))];
+if(missingProfileIds.length){
+  try{
+    const { data:profiles, error:profileError } = await supabase
+      .from("profiles")
+      .select("id,name,surname,dealership_name,account_type,avatar_url")
+      .in("id", missingProfileIds);
+    if(profileError){
+      console.warn("Could not load conversation participant profiles:", profileError);
+    }else{
+      const profileMap = new Map((profiles || []).map(profile => [String(profile.id), profile]));
+      conversations = conversations.map(conversation => ({
+        ...conversation,
+        otherProfile:conversation.otherProfile || profileMap.get(String(conversation.otherUser)) || null
+      }));
+    }
+  }catch(profileError){
+    console.warn("Could not load conversation participant profiles:", profileError);
+  }
+}
+
 /* =====================================
 ATTACH PREFERENCES
 ===================================== */
@@ -1334,6 +1419,7 @@ return false;
 }
 
 const text = `
+${messageParticipantName(c)}
 ${c.vehicle?.make || ""}
 ${c.vehicle?.model || ""}
 ${c.latest?.message || ""}
@@ -1384,11 +1470,11 @@ CRM SORTING
 conversations =
 conversations.sort((a,b)=>{
 
+if(a.isPinned && !b.isPinned) return -1;
+if(!a.isPinned && b.isPinned) return 1;
 const timeA = new Date(a.latest?.created_at || 0).getTime();
 const timeB = new Date(b.latest?.created_at || 0).getTime();
 if(timeA !== timeB) return timeB - timeA;
-if(a.isPinned && !b.isPinned) return -1;
-if(!a.isPinned && b.isPinned) return 1;
 return 0;
 
 });
@@ -1402,7 +1488,10 @@ if(!box){
 return;
 }
 
+captureActiveThreadScroll();
+
 if(!conversations.length){
+setMobileChatOpen(false);
 
 const isFiltered =
 Boolean(crmSearch) ||
@@ -1495,105 +1584,70 @@ preserve-open-thread behaviour are unchanged.
 const listHtml =
 conversations.map((c,index)=>{
 
+const buyerName = messageParticipantName(c);
+const buyerAvatar = c.otherProfile?.avatar_url || "";
+const vehicleTitle = [c.vehicle?.make, c.vehicle?.model].filter(Boolean).join(" ") || "Vehicle details unavailable";
+const vehicleImage = getMessageVehicleImage(c.vehicle);
+
 return `
-<div class="
+<article class="
 message-conversation-card
 msg-row
 ${c.unread > 0 ? 'message-unread-card' : ''}
 " data-conversation-index="${index}">
 
+<button type="button" class="msg-row-select" onclick="openConversation(${index})" aria-label="Open conversation with ${escapeMessageHtml(buyerName)} about ${escapeMessageHtml(vehicleTitle)}">
+
 <div class="msg-row-top">
 
-<h2 class="msg-row-title">
+${buyerAvatar
+  ? `<img class="msg-avatar msg-row-avatar" src="${escapeMessageHtml(buyerAvatar)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'msg-avatar msg-row-avatar msg-row-avatar-fallback',textContent:'${escapeMessageHtml(messageParticipantInitials(c))}'}))">`
+  : `<span class="msg-avatar msg-row-avatar msg-row-avatar-fallback" aria-hidden="true">${escapeMessageHtml(messageParticipantInitials(c))}</span>`}
 
-${c.vehicle?.make || ""}
-${c.vehicle?.model || ""}
+<span class="msg-row-buyer">
+  <span class="msg-row-title">${escapeMessageHtml(buyerName)}</span>
+  <span class="msg-row-meta">${escapeMessageHtml(c.vehicle?.year || "")} ${c.vehicle?.year ? "·" : ""} ${c.vehicle?.price != null ? `R ${Number(c.vehicle.price).toLocaleString("en-ZA")}` : ""}</span>
+</span>
 
-</h2>
-
+<span class="msg-row-status ${c.unread > 0 ? 'msg-row-status-unread' : 'msg-row-status-read'}">
 ${c.unread > 0
-? `<div class="msg-row-status msg-row-status-unread">
-<span class="msg-row-status-dot"></span>
+? `<span class="msg-row-status-dot"></span>
 <span class="msg-row-status-text">Unread</span>
-<div class="message-unread-badge msg-row-badge">
+<span class="message-unread-badge msg-row-badge">
 ${c.unread}
-</div>
-</div>`
-: `<div class="msg-row-status msg-row-status-read">
-<span class="msg-row-status-dot"></span>
-<span class="msg-row-status-text">Read</span>
-</div>`
+</span>`
+: `<span class="msg-row-status-text">Read</span>`
 }
-
-</div>
-
-<p class="msg-row-meta">
-
-${c.vehicle?.year || ""}
-•
-R ${Number(c.vehicle?.price || 0).toLocaleString()}
-
-</p>
-
-<p class="msg-row-preview">
-${c.latest?.message || ""}
-</p>
-
-<div class="msg-row-bottom">
-
-<span class="msg-row-time">
-${c.latest?.created_at
-? formatSATime(c.latest.created_at)
-: ""}
 </span>
 
-${c.isPinned
-? `
-<span class="msg-row-pin">
-Pinned
+</div>
+
+<div class="msg-row-vehicle">
+  ${vehicleImage
+    ? `<img class="msg-row-vehicle-image" src="${escapeMessageHtml(vehicleImage)}" alt="" loading="lazy" onerror="this.classList.add('msg-vehicle-image-unavailable');this.removeAttribute('src')">`
+    : `<span class="msg-row-vehicle-image msg-row-vehicle-fallback" aria-hidden="true">Vehicle</span>`}
+  <span class="msg-row-vehicle-title">${escapeMessageHtml(vehicleTitle)}${c.vehicle?.year ? ` · ${escapeMessageHtml(c.vehicle.year)}` : ""}</span>
+</div>
+
+<span class="msg-row-preview">${escapeMessageHtml(c.latest?.message || "No messages yet")}</span>
+
+<span class="msg-row-bottom">
+  <span class="msg-row-time">${c.latest?.created_at ? formatSATime(c.latest.created_at) : "New conversation"}</span>
+  ${c.isPinned ? `<span class="msg-row-pin">Pinned</span>` : ""}
 </span>
-`
-: ""
-}
-
-</div>
-
-<div class="msg-row-actions">
-
-<button
-onclick="openConversation(${index})"
-class="btn btn-gold btn-sm">
-Open Chat
 </button>
 
-<button
-onclick="toggleConversationRead(${index})"
-class="btn btn-dark btn-sm">
-${c.unread > 0 ? 'Mark Read' : 'Mark Unread'}
-</button>
+<details class="msg-row-menu">
+  <summary aria-label="Conversation actions" title="Conversation actions">•••</summary>
+  <div class="msg-row-menu-panel" role="group" aria-label="Conversation actions">
+    <button type="button" data-action="read" onclick="event.stopPropagation();toggleConversationRead(${index})">${c.unread > 0 ? "Mark Read" : "Mark Unread"}</button>
+    <button type="button" data-phone="${escapeMessageHtml(c.latest?.phone || "")}" onclick="event.stopPropagation();replyWhatsapp(this.dataset.phone)">WhatsApp</button>
+    <button type="button" onclick="event.stopPropagation();toggleConversationPin(${index})">${c.isPinned ? "Unpin conversation" : "Pin conversation"}</button>
+    <button type="button" class="msg-menu-delete" onclick="event.stopPropagation();deleteConversation(${index})">Delete conversation</button>
+  </div>
+</details>
 
-<button
-onclick="replyWhatsapp('${c.latest?.phone || ""}')"
-class="btn btn-dark btn-sm">
-WhatsApp
-</button>
-
-<button
-onclick="toggleConversationPin(${index})"
-class="btn btn-dark btn-sm">
-${c.isPinned ? 'Unpin' : 'Pin'}
-</button>
-
-
-<button
-onclick="deleteConversation(${index})"
-class="btn btn-sm msg-btn-danger">
-Delete
-</button>
-
-</div>
-
-</div>
+</article>
 `;
 
 }).join("");
@@ -1998,11 +2052,13 @@ function syncReadUi(){
     if(status){
       status.className = `msg-row-status ${conversation.unread > 0 ? "msg-row-status-unread" : "msg-row-status-read"}`;
       status.innerHTML = conversation.unread > 0
-        ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><div class="message-unread-badge msg-row-badge">${conversation.unread}</div>`
+        ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><span class="message-unread-badge msg-row-badge">${conversation.unread}</span>`
         : `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Read</span>`;
     }
-    const action = row.querySelector(`button[onclick="toggleConversationRead(${index})"]`);
+    const action = row.querySelector('[data-action="read"]');
     if(action) action.textContent = conversation.unread > 0 ? "Mark Read" : "Mark Unread";
+    const threadAction = document.querySelector(`#conversation-${index} [data-action="read"]`);
+    if(threadAction) threadAction.textContent = conversation.unread > 0 ? "Mark Read" : "Mark Unread";
     if(crmFilter === "unread" && conversation.unread <= 0) row.classList.add("hidden");
   }
   const threadPanel = document.getElementById(`conversation-${index}`);
@@ -2387,11 +2443,13 @@ function syncConversationUnreadRow(conversation){
   if(status){
     status.className = `msg-row-status ${unread > 0 ? "msg-row-status-unread" : "msg-row-status-read"}`;
     status.innerHTML = unread > 0
-      ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><div class="message-unread-badge msg-row-badge">${unread}</div>`
+      ? `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Unread</span><span class="message-unread-badge msg-row-badge">${unread}</span>`
       : `<span class="msg-row-status-dot"></span><span class="msg-row-status-text">Read</span>`;
   }
-  const action = row.querySelector(`button[onclick="toggleConversationRead(${index})"]`);
+  const action = row.querySelector('[data-action="read"]');
   if(action) action.textContent = unread > 0 ? "Mark Read" : "Mark Unread";
+  const threadAction = document.querySelector(`#conversation-${index} [data-action="read"]`);
+  if(threadAction) threadAction.textContent = unread > 0 ? "Mark Read" : "Mark Unread";
   if(crmFilter === "unread" && unread <= 0) row.classList.add("hidden");
 }
 
@@ -2497,6 +2555,12 @@ if(!conversation){
 return;
 }
 
+if(!preserve && activeConversation &&
+   (String(activeConversation.otherUserId) !== String(conversation.otherUser) ||
+    String(activeConversation.vehicleId) !== String(conversation.latest?.vehicle_id))){
+  captureActiveThreadScroll();
+}
+
 activeConversation = {
 
 vehicleId:
@@ -2536,12 +2600,14 @@ el.classList.add("hidden");
 markSelectedRow(-1);
 
 if(visible){
+setMobileChatOpen(true);
 return;
 }
 
 }
 
 markSelectedRow(index);
+setMobileChatOpen(true);
 
 threadBox.classList.remove(
 "hidden"
@@ -2549,17 +2615,18 @@ threadBox.classList.remove(
 
 threadBox.innerHTML = renderThreadSkeleton();
 
-const thread =
-await getConversationThread({
-  
-
-vehicleId:
-conversation.latest.vehicle_id,
-
-otherUserId:
-conversation.otherUser
-
-});
+let thread;
+try{
+  thread = await getConversationThread({
+    vehicleId:conversation.latest.vehicle_id,
+    otherUserId:conversation.otherUser,
+    throwOnError:true
+  });
+}catch(threadError){
+  console.error("Conversation history could not be loaded:", threadError);
+  threadBox.innerHTML = `<div class="msg-thread-card msg-thread-error" role="alert"><p><strong>Conversation history couldn’t be loaded.</strong></p><p>Check your connection and try again.</p><button type="button" class="btn btn-dark btn-sm" onclick="openConversation(${index}, true)">Try again</button></div>`;
+  return;
+}
 
 const pendingKey = messageConversationKey(conversation.otherUser, conversation.latest.vehicle_id);
 const pendingForThread = pendingMessagesFor(conversation.otherUser, conversation.latest.vehicle_id);
@@ -2582,32 +2649,29 @@ thread.map(m=>m.id)
 
 );
 
-let conversationPartnerName = "Conversation partner";
-try{
-  const { data:partnerProfile } = await supabase
-    .from("profiles")
-    .select("name,surname,dealership_name,account_type")
-    .eq("id", conversation.otherUser)
-    .maybeSingle();
-  conversationPartnerName = partnerProfile?.account_type === "dealer"
-    ? (partnerProfile.dealership_name || "Dealership")
-    : ([partnerProfile?.name, partnerProfile?.surname].filter(Boolean).join(" ") || "Conversation partner");
-}catch(error){
-  console.warn("Could not load conversation participant profile:", error);
+if(!conversation.otherProfile){
+  try{
+    const { data:partnerProfile } = await supabase
+      .from("profiles")
+      .select("id,name,surname,dealership_name,account_type,avatar_url")
+      .eq("id", conversation.otherUser)
+      .maybeSingle();
+    conversation.otherProfile = partnerProfile || null;
+  }catch(error){
+    console.warn("Could not load conversation participant profile:", error);
+  }
 }
+const conversationPartnerName = messageParticipantName(conversation);
+const conversationPartnerAvatar = conversation.otherProfile?.avatar_url || "";
+const initialUnreadMessage = !preserve
+  ? thread.find(message => String(message.receiver_id) === String(currentMessagingUserId) && !message.is_read)
+  : null;
 
 /* Only persist read-state on a genuine user
 open — NOT on preserve-reopens after list
 refreshes (those already had it marked,
 and re-calling would duplicate API calls
 and re-trigger realtime refreshes) */
-if(!preserve){
-  /* Start the batched read write optimistically; render the thread while
-     Supabase confirms it so opening a chat never waits on the write. */
-  markIncomingMessagesReadOnOpen(conversation, thread);
-}
-
-
 threadBox.innerHTML = `
 <div class="msg-thread-card msg-thread-active">
 
@@ -2625,13 +2689,15 @@ ${conversation.vehicle?.id ? `<a class="btn btn-dark btn-sm" data-link href="/ve
 
 <div class="msg-chat-header">
 
-<div class="msg-avatar">
-${(conversation.vehicle?.make || "B").charAt(0).toUpperCase()}
-</div>
+<button type="button" class="msg-back-button" onclick="backToConversations()" aria-label="Back to conversations">‹ <span>Conversations</span></button>
+
+${conversationPartnerAvatar
+  ? `<img class="msg-avatar msg-header-avatar" src="${escapeMessageHtml(conversationPartnerAvatar)}" alt="" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'msg-avatar msg-header-avatar',textContent:'${escapeMessageHtml(messageParticipantInitials(conversation))}'}))">`
+  : `<span class="msg-avatar msg-header-avatar" aria-hidden="true">${escapeMessageHtml(messageParticipantInitials(conversation))}</span>`}
 
 <div class="min-w-0">
 
-<p class="msg-chat-title">Conversation with ${escapeMessageHtml(conversationPartnerName)}</p>
+<p class="msg-chat-title">${escapeMessageHtml(conversationPartnerName)}</p>
 
 <p class="msg-chat-sub">
 ${conversation.vehicle?.year || ""}
@@ -2645,10 +2711,19 @@ ${conversation.isTyping ? " • typing…" : ""}
 <div class="msg-chat-header-actions">
 
 <button
-onclick="replyWhatsapp('${conversation.latest?.phone || ""}')"
+data-phone="${escapeMessageHtml(conversation.latest?.phone || "")}"
+onclick="replyWhatsapp(this.dataset.phone)"
 class="btn btn-dark btn-sm">
 WhatsApp
 </button>
+<details class="msg-header-menu">
+  <summary aria-label="Conversation actions" title="Conversation actions">•••</summary>
+  <div class="msg-row-menu-panel" role="group" aria-label="Conversation actions">
+    <button type="button" data-action="read" onclick="event.stopPropagation();toggleConversationRead(${index})">${conversation.unread > 0 ? "Mark Read" : "Mark Unread"}</button>
+    <button type="button" onclick="event.stopPropagation();toggleConversationPin(${index})">${conversation.isPinned ? "Unpin conversation" : "Pin conversation"}</button>
+    <button type="button" class="msg-menu-delete" onclick="event.stopPropagation();deleteConversation(${index})">Delete conversation</button>
+  </div>
+</details>
 </div>
 
 </div>
@@ -2671,21 +2746,9 @@ UNREAD DIVIDER
 const previous =
 thread[messageIndex - 1];
 
-const showUnreadDivider =
-
-m.sender_id ===
-conversation.otherUser
-
-&&
-
-!m.is_read
-
-&&
-
-(
-!previous ||
-previous.is_read
-);
+const showUnreadDivider = m.sender_id === conversation.otherUser &&
+  !m.is_read &&
+  (String(m.id) === String(initialUnreadMessage?.id) || !previous || previous.is_read);
 
 return `
 
@@ -2874,6 +2937,10 @@ ${m.is_read ? 'Seen' : 'Sent'}
 `;
 }).join("")}
 
+${!thread.length && !pendingMessagesFor(conversation.otherUser, conversation.latest?.vehicle_id).length
+  ? `<div class="msg-thread-empty">No messages yet. Start the conversation below.</div>`
+  : ""}
+
 ${pendingMessagesFor(conversation.otherUser, conversation.latest?.vehicle_id).map(renderPendingMessage).join("")}
 
 </div>
@@ -2911,24 +2978,27 @@ Send Message
 `;
 const threadBody = threadBox.querySelector(".message-thread-shell");
 if(threadBody){
-  threadBody.scrollTop = threadBody.scrollHeight;
-}
-if(!preserve){
-
-threadBox.scrollIntoView({
-behavior:"smooth",
-block:"start"
-});
-
-}
-
-const replyBox =
-document.getElementById(
-`replyBox-${index}`
-);
-
-if(replyBox){
-replyBox.focus();
+  const conversationKey = messageConversationKey(conversation.otherUser, conversation.latest?.vehicle_id);
+  const savedPosition = threadScrollPositions.get(conversationKey);
+  threadBody.addEventListener("scroll", ()=>{
+    const atBottom = threadBody.scrollHeight - threadBody.scrollTop - threadBody.clientHeight < 48;
+    threadScrollPositions.set(conversationKey, {top:threadBody.scrollTop, atBottom});
+  }, {passive:true});
+  requestAnimationFrame(()=>{
+    if(savedPosition){
+      threadBody.scrollTop = savedPosition.atBottom
+        ? threadBody.scrollHeight
+        : Math.min(savedPosition.top, threadBody.scrollHeight);
+      return;
+    }
+    const unreadDivider = threadBody.querySelector(".message-unread-divider");
+    if(initialUnreadMessage && unreadDivider){
+      threadBody.scrollTop = Math.max(0,
+        unreadDivider.getBoundingClientRect().top - threadBody.getBoundingClientRect().top + threadBody.scrollTop - 14);
+    }else{
+      threadBody.scrollTop = 0;
+    }
+  });
 }
 
 /* PHASE 6C — track which conversation this open thread
@@ -2942,6 +3012,10 @@ convKey: messageReplyDraftKeyForIndex(index)
 };
 
 restoreMessageReplyDraft(index);
+
+if(!preserve){
+  markIncomingMessagesReadOnOpen(conversation, thread);
+}
 
 }finally{
 

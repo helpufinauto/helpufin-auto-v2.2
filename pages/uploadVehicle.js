@@ -13,6 +13,8 @@ import {
   getHufaCatalogYears,
   getHufaCatalogVariants,
   isHufaCatalogAvailable,
+  resolveHufaVehicleCategory,
+  getVariantCategoryById,
   getBodyTypes,
   getFuelTypes,
   getTransmissionTypes,
@@ -107,6 +109,22 @@ transmission, drive_type, doors, seats).
 
 ========================================================= */
 let selectedHufaCatalog = null;
+let hufaCategoryNeedsConfirmation = false;
+let hufaCategoryManuallyConfirmed = false;
+let hufaCategoryBeforeUnresolved = "";
+
+function clearHufaCategoryResolution(restorePrevious = true){
+const wasUnresolved = hufaCategoryNeedsConfirmation;
+hufaCategoryNeedsConfirmation = false;
+hufaCategoryManuallyConfirmed = false;
+document.querySelector("#vehicleCategory option[data-hufa-unresolved]")?.remove();
+document.getElementById("hufaCategoryResolutionMessage")?.classList.add("hidden");
+if(wasUnresolved && restorePrevious){
+  const select = document.getElementById("vehicleCategory");
+  if(select){ select.value = hufaCategoryBeforeUnresolved || "Passenger Vehicle"; }
+}
+hufaCategoryBeforeUnresolved = "";
+}
 /* Values written by the last catalogue selection. A later selection
 can replace/clear these only while the seller has left them unchanged. */
 const hufaCatalogFormWrites = new Map();
@@ -301,7 +319,11 @@ function collectUploadDraft(){
   draft.hufaCatalogBooleanSpecs = {};
   for(const key of ["turbocharged", "fast_charging"]){
     const field = uploadDraftEl(`hufaSpec_${key}`);
-    if(field){ draft.hufaCatalogBooleanSpecs[key] = field.checked === true; }
+    if(field){
+      draft.hufaCatalogBooleanSpecs[key] = key === "turbocharged"
+        ? hufaTurbochargedValue(field.value)
+        : field.checked === true;
+    }
   }
 
   draft.selectedFeatures = [...selectedFeatures];
@@ -351,7 +373,12 @@ function isSafeUploadDraft(value){
 
     if(key === "hufaCatalogBooleanSpecs"){
       if(!value[key] || typeof value[key] !== "object" || Array.isArray(value[key])) return false;
-      if(Object.keys(value[key]).some((specKey)=>!["turbocharged", "fast_charging"].includes(specKey) || typeof value[key][specKey] !== "boolean")) return false;
+      if(Object.keys(value[key]).some((specKey)=>
+        !["turbocharged", "fast_charging"].includes(specKey) ||
+        (specKey === "turbocharged"
+          ? value[key][specKey] !== null && typeof value[key][specKey] !== "boolean"
+          : typeof value[key][specKey] !== "boolean")
+      )) return false;
       continue;
     }
 
@@ -402,12 +429,14 @@ function writeUploadTextDraft(draft = collectUploadDraft(), extra = {}){
     (id) => draft[id] === true
   );
 
-  const anyCatalogBooleanChecked = Object.values(draft.hufaCatalogBooleanSpecs).some(Boolean);
+  const anyCatalogBooleanChecked = Object.values(draft.hufaCatalogBooleanSpecs).some((value)=>value === true);
+  const hasTurbochargedDraft = Object.prototype.hasOwnProperty.call(draft.hufaCatalogBooleanSpecs, "turbocharged");
 
   if(
     !anyText &&
     !anyChecked &&
     !anyCatalogBooleanChecked &&
+    !hasTurbochargedDraft &&
     !draft.selectedFeatures.length
   ){
     return false;
@@ -1360,6 +1389,7 @@ function resetUploadSession(){
 
   /* HUFA catalogue selection is per-mount UI state. */
   selectedHufaCatalog = null;
+  clearHufaCategoryResolution(true);
   hufaCatalogYears = [];
   hufaCatalogRows = [];
   hufaCatalogFormWrites.clear();
@@ -2153,6 +2183,10 @@ ATV
 Side-by-Side
 </option>
 </select>
+
+<p id="hufaCategoryResolutionMessage" class="hidden mt-2 text-sm font-semibold text-amber-800" role="alert">
+Catalogue category could not be resolved. Select the correct vehicle category to confirm it before saving.
+</p>
 
 <p class="text-xs text-slate-500 mt-2">
 Choose the type of vehicle first. The available makes, models and variants will automatically be filtered.
@@ -3260,6 +3294,12 @@ class="hufa-publish-note"
 
 async function initForm(formGeneration = uploadFormGeneration){
 
+if(isEdit){
+  selectedHufaCatalog = null;
+  clearHufaCategoryResolution(false);
+  hufaCatalogFormWrites.clear();
+}
+
 if(!isEdit){
 
   resetUploadSession();
@@ -3447,6 +3487,7 @@ back, and the override is dropped on the next Make/Model change. */
 document
   .getElementById("hufaCatalogUseManual")
   ?.addEventListener("click", ()=>{
+    clearHufaCategoryResolution(true);
     hufaCatalogManualOverride = true;
     /* Persist the choice in the same text draft (see the
     hufaCatalogManual entry in UPLOAD_TEXT_DRAFT_IDS). */
@@ -3499,6 +3540,16 @@ document
   ?.addEventListener(
     "change",
     async ()=>{
+
+if(hufaCategoryNeedsConfirmation && val("vehicleCategory")){
+  hufaCategoryNeedsConfirmation = false;
+  hufaCategoryManuallyConfirmed = true;
+  document.querySelector("#vehicleCategory option[data-hufa-unresolved]")?.remove();
+  document.getElementById("hufaCategoryResolutionMessage")?.classList.add("hidden");
+  if(selectedHufaCatalog){ hufaCatalogApplyToForm(selectedHufaCatalog); }
+  hufaCategoryManuallyConfirmed = false;
+  return;
+}
 
 await fillMakes();
 
@@ -3693,14 +3744,6 @@ async function loadVehicle(id, formGeneration = uploadFormGeneration){
     return;
   }
 
-  valSet("make", data.make);
-  valSet("model", data.model);
-
-  valSet(
-    "variant",
-    data.variant
-  );
-
   valSet("year", data.year);
   valSet("price", data.price);
   valSet("mileage", data.mileage);
@@ -3734,8 +3777,6 @@ valSet(
   "engineCapacityCc",
   data.engine_capacity_cc
 );
-
-toggleMotorcycleFields();
 
 valSet("trans", data.transmission);
   valSet("drive", data.drive_type);
@@ -3802,27 +3843,54 @@ valSet(
   )
 );
 
-valSet(
-  "commercialCategory",
-  data.commercial_category
-);
+toggleMotorcycleFields();
 
-valSet(
-  "cabConfiguration",
-  data.cab_configuration
-);
+/* Apply edit-mode visibility without running the user-change reset
+that clears vehicle identity. Rebuild category-specific make choices
+first, then restore the cascading identity options in dependency order. */
+await toggleVehicleCategory({ resetSelections: false });
+await fillMakes();
+  if(formGeneration !== uploadFormGeneration){ return; }
+valSet("make", data.make);
+await fillModels();
+  if(formGeneration !== uploadFormGeneration){ return; }
+valSet("model", data.model);
+toggleCustomModel();
+await fillVariants();
+  if(formGeneration !== uploadFormGeneration){ return; }
+valSet("variant", data.variant);
+toggleCustomVariant();
 
-valSet(
-  "payloadCapacityKg",
-  data.payload_capacity_kg
-);
-
-valSet(
-  "towingCapacityKg",
-  data.towing_capacity_kg
-);
-
-toggleVehicleCategory();
+valSet("commercialCategory", data.commercial_category);
+const savedCab = data.cab_configuration;
+const savedPayload = data.payload_capacity_kg;
+const savedTowing = data.towing_capacity_kg;
+if(val("vehicleCategory") === "Commercial Vehicle"){
+  const ensureSavedOption = (id, value, suffix = "")=>{
+    const select = document.getElementById(id);
+    const wanted = String(value ?? "");
+    if(!select || !wanted){ return; }
+    if(!Array.from(select.options || []).some((option)=>String(option.value) === wanted)){
+      const option = document.createElement("option");
+      option.value = wanted;
+      option.textContent = `${wanted}${suffix}`;
+      select.appendChild(option);
+    }
+    select.value = wanted;
+  };
+  ensureSavedOption("commercialCategory", data.commercial_category);
+  updateCabConfigurations();
+  ensureSavedOption("cabConfiguration", savedCab);
+  if(savedCab){ document.getElementById("cabConfiguration")?.classList.remove("hidden"); }
+  updateCabConfigurations();
+  ensureSavedOption("payloadCapacityKg", savedPayload, " kg");
+  ensureSavedOption("towingCapacityKg", savedTowing, " kg");
+}else{
+  valSet("commercialCategory", "");
+  valSet("cabConfiguration", "");
+  valSet("payloadCapacityKg", "");
+  valSet("towingCapacityKg", "");
+}
 hufaCatalogRenderExtraSpecs(data, true);
 
   document.getElementById("warrantyIncluded").checked =
@@ -3875,27 +3943,6 @@ hufaCatalogRenderExtraSpecs(data, true);
   existingImages = data.images || (data.image_url ? [data.image_url] : []);
   renderExistingImages();
 
-  await fillModels();
-
-  if(formGeneration !== uploadFormGeneration){ return; }
-
-  valSet(
-    "model",
-    data.model
-  );
-
-  toggleCustomModel();
-
-  await fillVariants();
-
-  if(formGeneration !== uploadFormGeneration){ return; }
-
-  valSet(
-    "variant",
-    data.variant
-  );
-
-  toggleCustomVariant();
 }
 
 /* ================= SUBMIT ================= */
@@ -3961,6 +4008,11 @@ val("model") === "__OTHER_MODEL__"
       .trim()
       .slice(0,50);
   const price = parseFloat(val("price"));
+
+if(hufaCategoryNeedsConfirmation || !val("vehicleCategory")){
+  failField("vehicleCategory", "Please confirm the vehicle category before saving");
+  return;
+}
 
 if(!make){
 
@@ -4649,20 +4701,20 @@ commercial_vehicle:
   val("vehicleCategory") === "Commercial Vehicle",
 
 commercial_category:
-  val("commercialCategory"),
+  val("vehicleCategory") === "Commercial Vehicle" ? val("commercialCategory") : null,
 
 cab_configuration:
-  val("cabConfiguration"),
+  val("vehicleCategory") === "Commercial Vehicle" ? val("cabConfiguration") : null,
 
 payload_capacity_kg:
-  parseInt(
-    val("payloadCapacityKg")
-  ) || null,
+  val("vehicleCategory") === "Commercial Vehicle"
+    ? (parseInt(val("payloadCapacityKg")) || null)
+    : null,
 
 towing_capacity_kg:
-  parseInt(
-    val("towingCapacityKg")
-  ) || null,
+  val("vehicleCategory") === "Commercial Vehicle"
+    ? (parseInt(val("towingCapacityKg")) || null)
+    : null,
     warranty_included:
       checked("warrantyIncluded"),
 
@@ -4750,7 +4802,7 @@ engine_capacity_cc:
     power_kw: hufaCatalogExtraNumber("kw"),
     torque_nm: hufaCatalogExtraNumber("torque_nm"),
     cylinders: hufaCatalogExtraNumber("cylinders"),
-  turbocharged: checked("hufaSpec_turbocharged"),
+  turbocharged: hufaTurbochargedValue(val("hufaSpec_turbocharged")),
     fuel_consumption_l100: hufaCatalogExtraNumber("fuel_consumption_l100"),
     co2_emissions_gkm: hufaCatalogExtraNumber("co2_emissions_gkm"),
   fast_charge: checked("hufaSpec_fast_charging"),
@@ -6095,6 +6147,7 @@ function resetModels(){
 
 function resetHufaCatalogStateOnly(){
 selectedHufaCatalog = null;
+clearHufaCategoryResolution(true);
 hufaCatalogRows = [];
 hufaCatalogYears = [];
 hufaCatalogRequestSeq++;
@@ -6913,21 +6966,34 @@ const HUFA_EXTRA_SPEC_FIELDS = [
   ["fast_charging", "Fast Charging", "fast_charge"]
 ];
 
+function hufaTurbochargedValue(value){
+  if(value === true || value === "true") return true;
+  if(value === false || value === "false") return false;
+  return null;
+}
+
+function hufaTurbochargedState(value){
+  const normalized = hufaTurbochargedValue(value);
+  return normalized === null ? "" : String(normalized);
+}
+
 function hufaCatalogRenderExtraSpecs(record, isSavedRecord = false, protectedFields = new Map()){
   const container = document.getElementById("hufaCatalogAdditionalSpecs");
   if(!container){ return; }
-  const existingFields = Array.from(container.querySelectorAll("input[id^='hufaSpec_']"));
+  const existingFields = Array.from(container.querySelectorAll("[id^='hufaSpec_']"));
   for(const field of existingFields){
     if(protectedFields.has(field.id) || hufaCatalogFormWrites.has(field.id)) continue;
     const id = field.id.slice("hufaSpec_".length);
     const catalogKey = id === "cc" ? "cc" : id;
     const dbKey = id === "cc" ? "engine_capacity_cc" : HUFA_EXTRA_SPEC_FIELDS.find(([key]) => key === id)?.[2];
     const sourceValue = isSavedRecord ? record?.[dbKey] : record?.[catalogKey];
-    const hasSourceValue = field.type === "checkbox" ? sourceValue === true : hufaCatalogHasValue(sourceValue);
+    const hasSourceValue = id === "turbocharged"
+      ? typeof sourceValue === "boolean" || sourceValue === null
+      : field.type === "checkbox" ? sourceValue === true : hufaCatalogHasValue(sourceValue);
     const currentValue = field.type === "checkbox" ? String(field.checked) : String(field.value);
     if(!hasSourceValue && currentValue !== "" && currentValue !== "false") protectedFields.set(field.id, currentValue);
   }
-  for(const booleanId of ["turbocharged", "fast_charging"]){
+  for(const booleanId of ["fast_charging"]){
     const existing = document.getElementById(`hufaSpec_${booleanId}`);
     if(existing?.checked && record?.[booleanId] !== true){
       protectedFields.set(`hufaSpec_${booleanId}`, "true");
@@ -6942,13 +7008,15 @@ function hufaCatalogRenderExtraSpecs(record, isSavedRecord = false, protectedFie
   for(const [key, label, db] of HUFA_EXTRA_SPEC_FIELDS){
     if(["electric_range_km", "fast_charging"].includes(key) && !electricVehicle) continue;
     const value = record?.[isSavedRecord ? db : key];
-    const valid = key === "turbocharged" || key === "fast_charging"
+    const valid = key === "turbocharged"
+      ? !!record && Object.prototype.hasOwnProperty.call(record, isSavedRecord ? db : key) && (value === null || typeof value === "boolean")
+      : key === "fast_charging"
       ? value === true || (isSavedRecord && typeof value === "boolean")
       : hufaCatalogHasValue(value);
     if(valid){ specs.push({ id: key, label, value, db, boolean: key === "turbocharged" || key === "fast_charging" }); }
   }
   for(const [fieldId, value] of protectedFields){
-    if(!fieldId.startsWith("hufaSpec_") || value === "") continue;
+    if(!fieldId.startsWith("hufaSpec_") || (value === "" && fieldId !== "hufaSpec_turbocharged")) continue;
     const id = fieldId.slice("hufaSpec_".length);
     if(specs.some(spec => spec.id === id)) continue;
     const definition = id === "cc"
@@ -6957,7 +7025,7 @@ function hufaCatalogRenderExtraSpecs(record, isSavedRecord = false, protectedFie
         ? { label: HUFA_EXTRA_SPEC_FIELDS.find(([key]) => key === id)[1], db: HUFA_EXTRA_SPEC_FIELDS.find(([key]) => key === id)[2] }
         : null;
     if(definition){
-      const boolean = id === "turbocharged" || id === "fast_charging";
+      const boolean = id === "fast_charging";
       specs.push({ id, label: definition.label, db: definition.db, boolean, value: boolean ? value === "true" : value });
     }
   }
@@ -6967,7 +7035,10 @@ function hufaCatalogRenderExtraSpecs(record, isSavedRecord = false, protectedFie
     const manuallySet = protectedFields.has(fieldId);
     const value = manuallySet ? protectedFields.get(fieldId) : spec.value;
     const wrapper = document.createElement("div");
-    if(spec.boolean){
+    if(spec.id === "turbocharged"){
+      wrapper.innerHTML = `<label class="block mb-1 text-sm font-semibold" for="${fieldId}">${hufaEscapeHtml(spec.label)}</label><select id="${fieldId}" class="input-light"><option value="">Unknown / Not specified</option><option value="true">Yes — Turbocharged</option><option value="false">No — Naturally aspirated</option></select>`;
+      wrapper.querySelector("select").value = manuallySet ? value : hufaTurbochargedState(spec.value);
+    }else if(spec.boolean){
       wrapper.innerHTML = `<label class="flex items-center gap-2 text-sm font-semibold"><input id="${fieldId}" type="checkbox" class="h-4 w-4"> ${hufaEscapeHtml(spec.label)}</label>`;
       wrapper.querySelector("input").checked = manuallySet ? value === "true" : value === true;
     }else{
@@ -6975,8 +7046,8 @@ function hufaCatalogRenderExtraSpecs(record, isSavedRecord = false, protectedFie
       wrapper.querySelector("input").value = String(value ?? "");
     }
     container.appendChild(wrapper);
-    const field = wrapper.querySelector("input");
-    field.addEventListener(field.type === "checkbox" ? "change" : "input", scheduleUploadDraftSave);
+    const field = wrapper.querySelector("input, select");
+    field.addEventListener(field.type === "checkbox" || field.tagName === "SELECT" ? "change" : "input", scheduleUploadDraftSave);
     if(!manuallySet && !isSavedRecord){ hufaCatalogFormWrites.set(fieldId, field.type === "checkbox" ? String(field.checked) : String(field.value)); }
   }
   container.classList.toggle("hidden", specs.length === 0);
@@ -7031,10 +7102,39 @@ protectedFields.set(id, String(field.value));
 }
 }
 }
-/* Set a category only when the catalogue value exactly resolves to an
-existing broad form option. Avoid its change listener, which clears the
-active catalogue selection and reloads the make/model cascade. */
-hufaCatalogSetSelectIfOption("vehicleCategory", row.vehicle_type, "option", protectedFields, false);
+/* Resolve the form category from the explicit commercial flag and the
+linked legacy variant category. HUFA vehicle_type is a heterogeneous
+classification field, not the form's category vocabulary. */
+const legacyVariantCategory = getVariantCategoryById(row.variant_id);
+const resolvedCategory = resolveHufaVehicleCategory(row, legacyVariantCategory);
+const categorySelect = document.getElementById("vehicleCategory");
+const resolutionMessage = document.getElementById("hufaCategoryResolutionMessage");
+const unresolvedOption = categorySelect?.querySelector("option[data-hufa-unresolved]");
+unresolvedOption?.remove();
+if(resolvedCategory){
+  hufaCategoryNeedsConfirmation = false;
+  hufaCategoryManuallyConfirmed = false;
+  hufaCategoryBeforeUnresolved = "";
+  if(categorySelect){ categorySelect.value = resolvedCategory; }
+  resolutionMessage?.classList.add("hidden");
+}else if(hufaCategoryManuallyConfirmed && categorySelect){
+  hufaCategoryNeedsConfirmation = false;
+  hufaCategoryBeforeUnresolved = "";
+  resolutionMessage?.classList.add("hidden");
+}else{
+  if(!hufaCategoryNeedsConfirmation){ hufaCategoryBeforeUnresolved = val("vehicleCategory"); }
+  hufaCategoryNeedsConfirmation = true;
+  hufaCategoryManuallyConfirmed = false;
+  if(categorySelect){
+    const option = document.createElement("option");
+    option.value = "";
+    option.textContent = "Confirm vehicle category";
+    option.dataset.hufaUnresolved = "true";
+    categorySelect.insertBefore(option, categorySelect.firstChild);
+    categorySelect.value = "";
+  }
+  resolutionMessage?.classList.remove("hidden");
+}
 const selectedCategory = val("vehicleCategory");
 hufaCatalogApplyCategoryVisibility(selectedCategory);
 /* Search Vehicle already establishes this identity. Match the actual
@@ -7177,9 +7277,10 @@ hufaCatalogMarkSelected(index, true);
 
 function hufaCatalogDeselectSelection(){
 if(!selectedHufaCatalog){ return; }
+clearHufaCategoryResolution(true);
 const protectedFields = hufaCatalogCaptureManualEdits();
 const extraContainer = document.getElementById("hufaCatalogAdditionalSpecs");
-for(const field of Array.from(extraContainer?.querySelectorAll("input[id^='hufaSpec_']") || [])){
+for(const field of Array.from(extraContainer?.querySelectorAll("[id^='hufaSpec_']") || [])){
   const id = field.id;
   const current = field.type === "checkbox" ? String(field.checked) : String(field.value);
   if(!hufaCatalogFormWrites.has(id) && current !== "" && current !== "false") protectedFields.set(id, current);
@@ -7187,7 +7288,7 @@ for(const field of Array.from(extraContainer?.querySelectorAll("input[id^='hufaS
 for(const id of ["year", "variant", "body", "fuel", "trans", "drive", "doors", "seats", "engineCapacityCc", "batteryCapacity", "batteryRange", "chargingTime", "commercialCategory", "cabConfiguration", "payloadCapacityKg", "towingCapacityKg"]){
   hufaCatalogClearTrackedField(id, protectedFields, false);
 }
-for(const field of Array.from(extraContainer?.querySelectorAll("input[id^='hufaSpec_']") || [])){
+for(const field of Array.from(extraContainer?.querySelectorAll("[id^='hufaSpec_']") || [])){
   const id = field.id;
   if(protectedFields.has(id)){
     hufaCatalogFormWrites.delete(id);
@@ -7222,6 +7323,7 @@ table renders WITHOUT requiring a Year choice. Year filtering (Phase 3) is untou
 hufaCatalogRefreshRows() path. */
 async function hufaSearchDirectLoadCatalogue(make, model, knownYears){
 if(isEdit){ return; }
+clearHufaCategoryResolution(true);
 const cleanMake = String(make ?? "").trim();
 const cleanModel = String(model ?? "").trim();
 if(!cleanMake || !cleanModel || cleanModel === "__OTHER_MODEL__"){
@@ -7293,6 +7395,7 @@ async function hufaCatalogRefreshYears(){
 /* Create mode only: the Edit Vehicle route keeps its legacy form
 untouched (same rule the text/image drafts already follow). */
 if(isEdit){ return; }
+clearHufaCategoryResolution(true);
 /* A new Make/Model search always re-enables the catalogue path —
 "enter the variant manually instead" is per-selection only. The
 persisted flag is cleared with it; hufaCatalogRestoreFromDraft
@@ -7475,7 +7578,16 @@ const numberSources = {
 for(const [id, source] of Object.entries(numberSources)){
   if(typeof draft?.[id] === "string" && draft[id] !== "" && (!row || String(draft[id]) !== String(source ?? ""))) values.set(id, draft[id]);
 }
-for(const [id, key, source] of [["hufaSpec_turbocharged", "turbocharged", row?.turbocharged], ["hufaSpec_fast_charging", "fast_charging", row?.fast_charging]]){
+const booleanDrafts = draft?.hufaCatalogBooleanSpecs || {};
+if(Object.prototype.hasOwnProperty.call(booleanDrafts, "turbocharged")){
+  const saved = booleanDrafts.turbocharged;
+  if(saved === null || typeof saved === "boolean"){
+    const savedState = hufaTurbochargedState(saved);
+    const sourceState = row && Object.prototype.hasOwnProperty.call(row, "turbocharged") ? hufaTurbochargedState(row.turbocharged) : null;
+    if(!row || savedState !== sourceState) values.set("hufaSpec_turbocharged", savedState);
+  }
+}
+for(const [id, key, source] of [["hufaSpec_fast_charging", "fast_charging", row?.fast_charging]]){
   const saved = draft?.hufaCatalogBooleanSpecs?.[key];
   if(typeof saved === "boolean" && (!row || saved !== (source === true))) values.set(id, String(saved));
 }
@@ -7500,7 +7612,15 @@ for(const id of textIds){
   field.value = draft[id];
   if(String(draft[id]) !== String(numberSources[id] ?? "")) hufaCatalogFormWrites.delete(id);
 }
-for(const [id, key, source] of [["hufaSpec_turbocharged", "turbocharged", row?.turbocharged], ["hufaSpec_fast_charging", "fast_charging", row?.fast_charging]]){
+const turboField = document.getElementById("hufaSpec_turbocharged");
+const turboDrafts = draft?.hufaCatalogBooleanSpecs || {};
+if(turboField && Object.prototype.hasOwnProperty.call(turboDrafts, "turbocharged") && (turboDrafts.turbocharged === null || typeof turboDrafts.turbocharged === "boolean")){
+  const savedState = hufaTurbochargedState(turboDrafts.turbocharged);
+  turboField.value = savedState;
+  const sourceState = row && Object.prototype.hasOwnProperty.call(row, "turbocharged") ? hufaTurbochargedState(row.turbocharged) : null;
+  if(savedState !== sourceState) hufaCatalogFormWrites.delete("hufaSpec_turbocharged");
+}
+for(const [id, key, source] of [["hufaSpec_fast_charging", "fast_charging", row?.fast_charging]]){
   const field = document.getElementById(id);
   const saved = draft?.hufaCatalogBooleanSpecs?.[key];
   if(!field || typeof saved !== "boolean") continue;
@@ -7902,7 +8022,7 @@ function toggleFinanceFields(){
 
 }
 
-async function toggleVehicleCategory(){
+async function toggleVehicleCategory({ resetSelections = true } = {}){
 
   const category =
     val("vehicleCategory");
@@ -7950,28 +8070,18 @@ async function toggleVehicleCategory(){
 
   toggleMotorcycleFields();
 
-  /* Reset catalogue selections whenever the vehicle category changes */
+  if(resetSelections){
+    /* User-initiated category changes invalidate dependent identity. */
+    valSet("make","");
+    resetModels();
+    resetVariants();
+    resetHufaCatalogStateOnly();
+    toggleCustomModel();
+    toggleCustomVariant();
 
-  valSet("make","");
-
-  resetModels();
-
-  resetVariants();
-
-  /* HUFA catalogue: category change hides the catalogue block too
-  (resetVariants only clears selection/rows to avoid recursion). */
-  resetHufaCatalogStateOnly();
-
-  toggleCustomModel();
-
-  toggleCustomVariant();
-
-  /* Reload catalogue for the selected vehicle type. AWAITED so
-  callers that wait on this toggle (the draft restore) can rely
-  on the make options existing BEFORE Make/Model/Variant are
-  applied. Fire-and-forget callers are unaffected. */
-
-  await fillMakes();
+    /* Awaited so draft/category callers can rely on make options. */
+    await fillMakes();
+  }
 
   if(ev){
 
@@ -10494,7 +10604,9 @@ function persistPublishSnapshotDraft(snapshot, userId){
   draft.selectedFeatures = [...snapshot.selectedFeatures];
   draft.hufaCatalogBooleanSpecs = {};
   for(const key of ["turbocharged", "fast_charging"]){
-    draft.hufaCatalogBooleanSpecs[key] = snapshot.fields[`hufaSpec_${key}`]?.checked === true;
+    draft.hufaCatalogBooleanSpecs[key] = key === "turbocharged"
+      ? hufaTurbochargedValue(snapshot.fields[`hufaSpec_${key}`]?.value)
+      : snapshot.fields[`hufaSpec_${key}`]?.checked === true;
   }
   saveUploadDraftRecord(
     UPLOAD_DRAFT_WORKFLOW,

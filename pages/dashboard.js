@@ -691,7 +691,7 @@ md:px-6
 lg:px-8
 py-2
 md:py-4
-overflow-x-hidden
+overflow-x-clip
 min-h-screen
 ">
 
@@ -787,7 +787,7 @@ xl:gap-4
 items-start
 min-w-0
 w-full
-overflow-hidden
+overflow-x-clip
 ">
 
 <!-- SIDEBAR -->
@@ -1231,7 +1231,7 @@ will-change-opacity
 class="
 min-w-0
 w-full
-overflow-x-hidden
+overflow-x-clip
 relative
 ">
 
@@ -1742,6 +1742,14 @@ document.getElementById(
 const fullName =
 `${profile.first_name || profile.name || ""} ${profile.surname || ""}`
 .trim() || "User";
+window.__DASHBOARD_DISPLAY_NAME__ = fullName;
+
+const overviewWelcomeName =
+document.getElementById("privateSellerWelcomeName");
+
+if(overviewWelcomeName){
+overviewWelcomeName.textContent = fullName;
+}
 
 if(nameEl){
 nameEl.innerText = fullName;
@@ -4804,7 +4812,7 @@ id="dashboardView"
 class="
 min-w-0
 w-full
-overflow-x-hidden
+overflow-x-clip
 relative
 ">
 
@@ -14811,6 +14819,16 @@ reviewImages.textContent =
 
 
 
+let __dashboardBodyScrollStyles = null;
+
+function restoreDashboardBodyScrollStyles(){
+if(!document?.body || !__dashboardBodyScrollStyles) return;
+
+document.body.style.overflow = __dashboardBodyScrollStyles.overflow;
+document.body.style.touchAction = __dashboardBodyScrollStyles.touchAction;
+__dashboardBodyScrollStyles = null;
+}
+
 window.toggleDashboardSidebar = function(force){
 
 const sidebar =
@@ -14861,6 +14879,13 @@ overlay.style.pointerEvents = "auto";
 
 if(document?.body){
 
+if(!isOpen && !__dashboardBodyScrollStyles){
+__dashboardBodyScrollStyles = {
+  overflow: document.body.style.overflow,
+  touchAction: document.body.style.touchAction
+};
+}
+
 document.body.style.overflow = "hidden";
 document.body.style.touchAction = "none";
 
@@ -14887,10 +14912,7 @@ overlay.classList.add("hidden");
 
 }, 250);
 
-if(document?.body){
-document.body.style.overflow = "";
-document.body.style.touchAction = "";
-}
+restoreDashboardBodyScrollStyles();
 
 }
 
@@ -15424,28 +15446,9 @@ console.error("Mark all read failed:", err);
 
 };
 
-/* AUTO LOAD NOTIFICATIONS */
+/* AUTO LOAD NOTIFICATIONS without changing their read state. */
 
-(async function(){
-
-const { data:userData } =
-await supabase.auth.getUser();
-
-if(!userData?.user){
-return;
-}
-
-await supabase
-.from("notifications")
-.update({
-is_read:true
-})
-.eq("user_id", userData.user.id)
-.eq("is_read", false);
-
-await loadDashboardNotifications();
-
-})();
+loadDashboardNotifications();
 
 /* =========================================
 SHARED PAGE HEADING BANNER
@@ -15504,8 +15507,8 @@ const DASHBOARD_PAGE_HEADINGS = {
     description: "Manage potential buyers, follow up on enquiries and move leads through your sales pipeline."
   },
   "private-leads": {
-    title: "Private Seller Leads",
-    description: "Review genuine enquiries and vehicle interest for your listings, then continue the conversation in Messages."
+    title: "My Leads",
+    description: "Review buyer enquiries and interest in your vehicles, then reply in Messages."
   },
   affordability: {
     title: "Affordability Profile",
@@ -15703,7 +15706,161 @@ view = "overview";
 
 if(view === "overview"){
 
-box.innerHTML = `
+const isPrivateSellerOverview =
+window.__DASHBOARD_ACCOUNT_TYPE__ === "private";
+
+box.innerHTML = isPrivateSellerOverview ? `
+
+<div class="private-seller-overview space-y-5 sm:space-y-6">
+
+  <header class="private-overview-welcome">
+    <div class="min-w-0">
+      <p class="private-overview-eyebrow">Private Seller Dashboard</p>
+      <h1 class="private-overview-welcome-title">
+        Welcome back, <span id="privateSellerWelcomeName">${escapeHtmlAttr(window.__DASHBOARD_DISPLAY_NAME__ || "there")}</span>
+      </h1>
+      <p class="private-overview-welcome-copy">
+        Manage your vehicle listings and stay up to date with buyer activity.
+      </p>
+    </div>
+    <button type="button" class="dashboard-primary-btn private-overview-add-button" onclick="goUpload()">
+      <span aria-hidden="true">+</span>
+      Add Vehicle
+    </button>
+  </header>
+
+  <section id="dashboardKpis" class="private-overview-stats" aria-label="Seller statistics">
+    <article class="private-overview-stat">
+      <p class="private-overview-stat-label">Vehicle Listings</p>
+      <h2 id="kpiListings" class="private-overview-stat-value" aria-live="polite"><span class="skeleton-shimmer inline-block h-8 w-14 rounded-md"></span></h2>
+      <p id="kpiListingsSub" class="private-overview-stat-note">Current total listings</p>
+    </article>
+    <article class="private-overview-stat">
+      <p class="private-overview-stat-label">Total Views</p>
+      <h2 id="kpiViews" class="private-overview-stat-value" aria-live="polite"><span class="skeleton-shimmer inline-block h-8 w-14 rounded-md"></span></h2>
+      <p id="kpiViewsSub" class="private-overview-stat-note">All-time views across your listings</p>
+    </article>
+    <article class="private-overview-stat">
+      <p class="private-overview-stat-label">Total Saves</p>
+      <h2 id="kpiSaves" class="private-overview-stat-value" aria-live="polite"><span class="skeleton-shimmer inline-block h-8 w-14 rounded-md"></span></h2>
+      <p id="kpiSavesSub" class="private-overview-stat-note">All-time saves across your listings</p>
+    </article>
+    <article class="private-overview-stat">
+      <p class="private-overview-stat-label">Enquiries</p>
+      <h2 id="kpiEnquiries" class="private-overview-stat-value" aria-live="polite"><span class="skeleton-shimmer inline-block h-8 w-14 rounded-md"></span></h2>
+      <p id="kpiEnquiriesSub" class="private-overview-stat-note">All-time buyer enquiries</p>
+    </article>
+    <article class="private-overview-stat">
+      <p class="private-overview-stat-label">Interested Buyers</p>
+      <h2 id="kpiInterested" class="private-overview-stat-value" aria-live="polite"><span class="skeleton-shimmer inline-block h-8 w-14 rounded-md"></span></h2>
+      <p id="kpiInterestedSub" class="private-overview-stat-note">All-time interest records</p>
+    </article>
+  </section>
+
+  <section id="privateSellerInventorySnapshot" class="private-overview-panel" aria-labelledby="privateInventorySnapshotTitle">
+    <div class="private-overview-panel-heading">
+      <div>
+        <p class="private-overview-eyebrow">Your vehicles</p>
+        <h2 id="privateInventorySnapshotTitle" class="private-overview-section-title">Inventory snapshot</h2>
+        <p class="private-overview-section-copy">A quick look at your listings and package capacity.</p>
+      </div>
+      <button type="button" class="private-overview-secondary-button" onclick="loadView('inventory')">View Inventory</button>
+    </div>
+    <div class="private-overview-inventory-grid" aria-live="polite">
+      <article class="private-overview-inventory-stat">
+        <span class="private-overview-inventory-label">Vehicles uploaded</span>
+        <strong id="privateInventoryListed" class="private-overview-inventory-value"><span class="skeleton-shimmer inline-block h-7 w-12 rounded-md"></span></strong>
+        <span id="privateInventoryListedNote" class="private-overview-inventory-note">Loading your listings</span>
+      </article>
+      <article class="private-overview-inventory-stat">
+        <span class="private-overview-inventory-label">Listings remaining</span>
+        <strong id="privateInventoryRemaining" class="private-overview-inventory-value"><span class="skeleton-shimmer inline-block h-7 w-12 rounded-md"></span></strong>
+        <span id="privateInventoryRemainingNote" class="private-overview-inventory-note">Checking package limit</span>
+      </article>
+      <article class="private-overview-inventory-stat">
+        <span class="private-overview-inventory-label">Featured listings</span>
+        <strong id="privateInventoryFeatured" class="private-overview-inventory-value"><span class="skeleton-shimmer inline-block h-7 w-16 rounded-md"></span></strong>
+        <span id="privateInventoryFeaturedNote" class="private-overview-inventory-note">Checking featured allowance</span>
+      </article>
+    </div>
+  </section>
+
+  <section class="private-overview-panel" aria-labelledby="privateSellerBuyerActivityTitle">
+    <div class="private-overview-panel-heading private-overview-activity-heading">
+      <div>
+        <p class="private-overview-eyebrow">Buyer activity</p>
+        <h2 id="privateSellerBuyerActivityTitle" class="private-overview-section-title">Recent Buyer Activity</h2>
+        <p class="private-overview-section-copy">Recent enquiries and interest in your vehicles.</p>
+      </div>
+      <button type="button" class="private-overview-secondary-button" onclick="loadView('private-leads')">View All Leads</button>
+    </div>
+    <div id="privateSellerBuyerActivityList" class="space-y-3" aria-live="polite">
+      <div role="status" class="private-overview-state">Loading recent buyer activity…</div>
+    </div>
+  </section>
+
+  <div class="private-overview-insights-heading">
+    <div>
+      <p class="private-overview-eyebrow">Marketplace insights</p>
+      <h2 class="private-overview-section-title">Performance and vehicle insights</h2>
+    </div>
+  </div>
+
+  <div class="dashboard-analytics-grid private-overview-analytics-grid min-w-0">
+    <section class="private-overview-panel dashboard-chart-card min-w-0" aria-labelledby="privateAnalyticsTitle">
+      <div class="private-overview-analytics-heading">
+        <div>
+          <h2 id="privateAnalyticsTitle" class="private-overview-section-title">Marketplace Analytics</h2>
+          <p class="private-overview-section-copy">Views, saves and enquiries for your listings.</p>
+        </div>
+        <div class="private-overview-chart-controls">
+          <div class="ov-seg" role="tablist" aria-label="Analytics metric">
+            <button type="button" class="ov-seg-btn active" data-metric="views" onclick="setOverviewMetric('views')">Views</button>
+            <button type="button" class="ov-seg-btn" data-metric="saves" onclick="setOverviewMetric('saves')">Saves</button>
+            <button type="button" class="ov-seg-btn" data-metric="enquiries" onclick="setOverviewMetric('enquiries')">Enquiries</button>
+          </div>
+          <label class="sr-only" for="ovChartType">Chart style</label>
+          <select id="ovChartType" onchange="onOverviewChartTypeChange()" class="dashboard-select" aria-label="Chart type">
+            <option value="line" selected>Line</option>
+            <option value="bar">Bar</option>
+            <option value="donut">Donut</option>
+          </select>
+          <label class="sr-only" for="analyticsRange">Reporting period</label>
+          <select id="analyticsRange" onchange="onOverviewRangeChange()" class="dashboard-select" aria-label="Reporting period">
+            <option value="7">7 Days</option>
+            <option value="30">30 Days</option>
+            <option value="90">90 Days</option>
+          </select>
+        </div>
+      </div>
+      <div class="ov-summary">
+        <div class="ov-summary-main">
+          <p class="ov-metric-label" id="ovSummaryLabel">Vehicle Views</p>
+          <h3 id="graphViewsTotal" class="ov-summary-number">--</h3>
+          <p class="ov-trend" id="ovTrend"></p>
+        </div>
+        <span class="ov-range-label" id="ovRangeLabel">Last 7 days</span>
+      </div>
+      <div id="viewsChart" class="ov-chart"></div>
+    </section>
+
+    <section class="private-overview-panel private-overview-most-viewed" aria-labelledby="privateMostViewedTitle">
+      <div class="private-overview-panel-heading">
+        <div>
+          <p class="private-overview-eyebrow">Your inventory</p>
+          <h2 id="privateMostViewedTitle" class="private-overview-section-title">Most Viewed Vehicles</h2>
+          <p class="private-overview-section-copy">Listings receiving the most vehicle views.</p>
+        </div>
+      </div>
+      <div id="mostViewedVehicle" class="space-y-3 ov-mv-list" aria-live="polite">
+        <div role="status" class="private-overview-state">Loading vehicle insights…</div>
+      </div>
+    </section>
+  </div>
+
+</div>
+
+` : `
 
 ${renderDashboardPageHeading("overview")}
 
@@ -15986,7 +16143,20 @@ try{
 
 await Promise.allSettled([
 
-  loadWidget(loadDashboardAnalytics, "dashboardKpis", "Performance metrics"),
+  isPrivateSellerOverview
+    ? loadDashboardAnalytics().catch(()=>{
+        const unavailable = {
+          vehicles:[],
+          vehiclesError:true,
+          viewsError:true,
+          savesError:true,
+          enquiriesError:true,
+          interestedError:true
+        };
+        renderPrivateSellerOverviewMetrics(unavailable);
+        renderPrivateSellerOverviewInventory([], true, null);
+      })
+    : loadWidget(loadDashboardAnalytics, "dashboardKpis", "Performance metrics"),
   loadWidget(loadViewsChart, "viewsChart", "Analytics chart"),
   loadWidget(loadMostViewedVehicle, "mostViewedVehicle", "Most viewed vehicles"),
   loadHotListing(),
@@ -16247,13 +16417,34 @@ if(view === "private-leads"){
 
   box.innerHTML = `
     ${renderDashboardPageHeading("private-leads")}
-    <section class="space-y-4" aria-label="Private seller buyer leads">
-      <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <p class="text-sm text-slate-600">Enquiries and interested buyers for your vehicles.</p>
-        <button type="button" class="btn btn-dark w-full sm:w-auto" onclick="loadPrivateSellerLeads()">Refresh</button>
+    <section class="private-leads-page" aria-label="Private seller buyer leads">
+      <div class="private-leads-toolbar">
+        <p>Buyer activity for your vehicle listings.</p>
+        <button type="button" id="privateSellerLeadsRefresh" class="private-leads-refresh" onclick="loadPrivateSellerLeads()">
+          <span class="private-leads-refresh-icon" aria-hidden="true">&#8635;</span><span>Refresh</span>
+        </button>
       </div>
-      <div id="privateSellerLeadsList" class="grid grid-cols-1 gap-3" aria-live="polite">
-        <div role="status" class="card p-5 text-sm text-slate-500">Loading your leads…</div>
+
+      <div id="privateSellerLeadsSummary" class="private-leads-summary" aria-label="Lead totals" aria-live="polite">
+        <div class="private-leads-stat"><span>Total Leads</span><strong>—</strong></div>
+        <div class="private-leads-stat"><span>Enquiries</span><strong>—</strong></div>
+        <div class="private-leads-stat"><span>Interested Buyers</span><strong>—</strong></div>
+      </div>
+
+      <div id="privateSellerLeadsControls" class="private-leads-controls" data-filter="all">
+        <div class="private-leads-filter-group" role="group" aria-label="Filter leads">
+          <button type="button" class="active" data-private-lead-filter="all" aria-pressed="true">All Leads</button>
+          <button type="button" data-private-lead-filter="Enquiry" aria-pressed="false">Enquiries</button>
+          <button type="button" data-private-lead-filter="Interested" aria-pressed="false">Interested</button>
+        </div>
+        <label class="private-leads-search-wrap">
+          <span class="sr-only">Search buyers or vehicles</span>
+          <input id="privateSellerLeadsSearch" type="search" placeholder="Search buyers or vehicles" autocomplete="off">
+        </label>
+      </div>
+
+      <div id="privateSellerLeadsList" class="private-leads-grid" aria-live="polite">
+        <div role="status" class="private-leads-loading"><span class="private-leads-spinner" aria-hidden="true"></span>Loading your leads…</div>
       </div>
     </section>
   `;
@@ -24845,8 +25036,7 @@ if(overlay){
 overlay.classList.add("hidden");
 }
 
-document.body.style.overflow = "";
-document.body.style.touchAction = "";
+restoreDashboardBodyScrollStyles();
 
 }
 
@@ -25608,7 +25798,7 @@ if(!user) return;
 LOAD VEHICLES
 ========================= */
 
-const { data:vehicles } =
+const { data:vehicles, error:vehiclesError } =
 await supabase
 .from("vehicles")
 .select("*")
@@ -25791,12 +25981,33 @@ topVehicle;
 UPDATE UI
 ========================= */
 
-setKpi("kpiViews", dashboardAnalytics.totalViews);
-setKpi("kpiSaves", dashboardAnalytics.totalSaves);
-setKpi("kpiEnquiries", dashboardAnalytics.totalEnquiries);
-setKpi("kpiInterested", dashboardAnalytics.totalInterested);
+if(
+window.__DASHBOARD_ACCOUNT_TYPE__ === "private" &&
+document.getElementById("privateSellerWelcomeName")
+){
+  renderPrivateSellerOverviewMetrics({
+    vehicles,
+    vehiclesError,
+    views:dashboardAnalytics.totalViews,
+    viewsError:!!vehiclesError || !!viewsRes.error,
+    saves:dashboardAnalytics.totalSaves,
+    savesError:!!vehiclesError || !!savesRes.error,
+    enquiries:dashboardAnalytics.totalEnquiries,
+    enquiriesError:!!enquiriesRes.error,
+    interested:dashboardAnalytics.totalInterested,
+    interestedError:!!vehiclesError || !!interestedRes.error
+  });
 
-setKpi("kpiFinance", dashboardAnalytics.totalFinanceApps);
+  const limits = await loadInventoryUsageLimits(user.id);
+  renderPrivateSellerOverviewInventory(vehicles, vehiclesError, limits);
+
+}else{
+  setKpi("kpiViews", dashboardAnalytics.totalViews);
+  setKpi("kpiSaves", dashboardAnalytics.totalSaves);
+  setKpi("kpiEnquiries", dashboardAnalytics.totalEnquiries);
+  setKpi("kpiInterested", dashboardAnalytics.totalInterested);
+  setKpi("kpiFinance", dashboardAnalytics.totalFinanceApps);
+}
 
 setKpi(
 "kpiHeatScore",
@@ -25852,10 +26063,90 @@ el.innerText = formatted;
 
 }
 
+function setPrivateSellerOverviewValue(valueId, noteId, value, error, note){
+const valueEl = document.getElementById(valueId);
+const noteEl = document.getElementById(noteId);
+if(!valueEl || !noteEl) return;
+
+valueEl.textContent = error
+  ? "—"
+  : (typeof value === "number"
+    ? value.toLocaleString("en-ZA")
+    : String(value ?? "—"));
+noteEl.textContent = error ? "Couldn’t load this information. Please try again." : note;
+noteEl.classList.toggle("private-overview-error-note", !!error);
+}
+
+function renderPrivateSellerOverviewMetrics(metrics){
+setPrivateSellerOverviewValue(
+  "kpiListings", "kpiListingsSub", metrics.vehicles?.length || 0,
+  !!metrics.vehiclesError, "Current total across your listings"
+);
+setPrivateSellerOverviewValue(
+  "kpiViews", "kpiViewsSub", metrics.views,
+  !!metrics.viewsError, "All-time views across your listings"
+);
+setPrivateSellerOverviewValue(
+  "kpiSaves", "kpiSavesSub", metrics.saves,
+  !!metrics.savesError, "All-time saves across your listings"
+);
+setPrivateSellerOverviewValue(
+  "kpiEnquiries", "kpiEnquiriesSub", metrics.enquiries,
+  !!metrics.enquiriesError, "All-time buyer enquiries"
+);
+setPrivateSellerOverviewValue(
+  "kpiInterested", "kpiInterestedSub", metrics.interested,
+  !!metrics.interestedError, "All-time interest records"
+);
+}
+
+function renderPrivateSellerOverviewInventory(vehicles, vehiclesError, limits){
+if(!document.getElementById("privateSellerInventorySnapshot")) return;
+
+const listed = Array.isArray(vehicles) ? vehicles.length : 0;
+const featured = Array.isArray(vehicles)
+  ? vehicles.filter(vehicle => vehicle && vehicle.is_featured === true).length
+  : 0;
+const activeLimit = limits?.active;
+const featuredLimit = limits?.featured;
+const activeLimitUnavailable = activeLimit === null || activeLimit === undefined;
+const featuredLimitUnavailable = featuredLimit === null || featuredLimit === undefined;
+
+setPrivateSellerOverviewValue(
+  "privateInventoryListed",
+  "privateInventoryListedNote",
+  listed,
+  !!vehiclesError,
+  "Current uploaded vehicle records"
+);
+setPrivateSellerOverviewValue(
+  "privateInventoryRemaining",
+  "privateInventoryRemainingNote",
+  activeLimitUnavailable ? "—" : formatUsageValue(remainingUsageValue(activeLimit, listed)),
+  !!vehiclesError || activeLimitUnavailable,
+  activeLimitUnavailable ? "Package listing limit unavailable" : usageLimitSub(activeLimit, "listing")
+);
+setPrivateSellerOverviewValue(
+  "privateInventoryFeatured",
+  "privateInventoryFeaturedNote",
+  featuredLimitUnavailable ? "—" : `${formatUsageValue(featured)} / ${formatUsageValue(featuredLimit)}`,
+  !!vehiclesError || featuredLimitUnavailable,
+  featuredLimitUnavailable ? "Featured listing allowance unavailable" : "Used / included featured listings"
+);
+}
+
 window.loadPrivateSellerLeads = async function(){
 const list = document.getElementById("privateSellerLeadsList");
 if(!list || !document.body.contains(list)) return;
-list.innerHTML = `<div role="status" class="card p-5 text-sm text-slate-500">Loading your leads…</div>`;
+const refreshButton = document.getElementById("privateSellerLeadsRefresh");
+const refreshLabel = "Refresh";
+if(refreshButton){
+  refreshButton.disabled = true;
+  refreshButton.setAttribute("aria-busy", "true");
+  refreshButton.innerHTML = `<span class="private-leads-spinner" aria-hidden="true"></span><span>Refreshing…</span>`;
+}
+list.setAttribute("aria-busy", "true");
+list.innerHTML = `<div role="status" class="private-leads-loading"><span class="private-leads-spinner" aria-hidden="true"></span>Loading your leads…</div>`;
 
 try{
   const user = await getAuthUser();
@@ -25886,7 +26177,7 @@ try{
       .limit(100),
     supabase
       .from("vehicles")
-      .select("id,make,model,variant,year,price")
+      .select("id,make,model,variant,year,price,image_url,images")
       .eq("seller_id", user.id)
   ]);
 
@@ -25916,17 +26207,22 @@ try{
   });
 
   const vehicleInfo = (vehicleId, fallbackTitle) => {
-    if(!vehicleId) return {title:fallbackTitle || "Vehicle not specified", price:null};
+    if(!vehicleId) return {title:fallbackTitle || "Vehicle not specified", price:null, imageUrl:""};
     const vehicle = vehiclesById.get(String(vehicleId));
     if(!vehicle){
-      return {title:fallbackTitle || "Vehicle listing unavailable", price:null};
+      return {title:fallbackTitle || "Vehicle listing unavailable", price:null, imageUrl:""};
     }
     const title = [vehicle.year, vehicle.make, vehicle.model, vehicle.variant]
       .filter(value => value != null && String(value).trim())
       .join(" ");
+    let images = vehicle.images;
+    if(typeof images === "string"){
+      try{ images = JSON.parse(images); }catch(error){ images = []; }
+    }
     return {
       title:title || fallbackTitle || "Vehicle details unavailable",
-      price:vehicle.price
+      price:vehicle.price,
+      imageUrl:vehicle.image_url || (Array.isArray(images) ? images[0] : "") || ""
     };
   };
 
@@ -25953,7 +26249,8 @@ try{
       status:enquiry?.status || "",
       createdAt:interest.created_at || enquiry?.created_at || null,
       vehicleTitle:vehicle.title,
-      vehiclePrice:vehicle.price
+      vehiclePrice:vehicle.price,
+      vehicleImage:vehicle.imageUrl
     });
   });
 
@@ -25976,7 +26273,8 @@ try{
         status:enquiry.status || "",
         createdAt:enquiry.created_at || null,
         vehicleTitle:vehicle.title,
-        vehiclePrice:vehicle.price
+        vehiclePrice:vehicle.price,
+        vehicleImage:vehicle.imageUrl
       });
       return;
     }
@@ -25995,118 +26293,186 @@ try{
       status:enquiry.status || "",
       createdAt:enquiry.created_at || null,
       vehicleTitle:vehicle.title,
-      vehiclePrice:vehicle.price
+      vehiclePrice:vehicle.price,
+      vehicleImage:vehicle.imageUrl
     });
   });
 
   leads.sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-  if(!leads.length){
-    list.innerHTML = `<div class="card border border-dashed border-slate-200 p-8 text-center"><h3 class="font-semibold text-slate-800">No leads yet</h3><p class="mt-1 text-sm text-slate-500">Enquiries and interested buyers for your vehicles will appear here.</p></div>`;
-    return;
+  const summary = document.getElementById("privateSellerLeadsSummary");
+  const controls = document.getElementById("privateSellerLeadsControls");
+  const searchInput = document.getElementById("privateSellerLeadsSearch");
+  const enquiryCount = leads.filter(lead => lead.type === "Enquiry").length;
+  const interestedCount = leads.filter(lead => lead.type === "Express Interest").length;
+
+  if(summary){
+    summary.innerHTML = `
+      <div class="private-leads-stat"><span>Total Leads</span><strong>${leads.length}</strong></div>
+      <div class="private-leads-stat"><span>Enquiries</span><strong>${enquiryCount}</strong></div>
+      <div class="private-leads-stat"><span>Interested Buyers</span><strong>${interestedCount}</strong></div>
+    `;
   }
 
-  list.innerHTML = leads.map(lead => {
-    const activityLabel = lead.type === "Express Interest" ? "Interested" : lead.type;
-    const isInterested = activityLabel === "Interested";
-    const statusLabel = String(lead.status || "").trim();
-    const showStatus = statusLabel && !(isInterested && statusLabel.toLowerCase() === "interested");
-    const date = lead.createdAt ? new Date(lead.createdAt) : null;
-    const dateLabel = date && !Number.isNaN(date.getTime())
-      ? formatSATime(lead.createdAt)
-      : "Date unavailable";
-    const priceNumber = Number(lead.vehiclePrice);
-    const priceLabel = Number.isFinite(priceNumber) && priceNumber > 0
-      ? `R ${priceNumber.toLocaleString("en-ZA")}`
-      : "";
-    const canReply = !!(lead.id && lead.buyerId && lead.vehicleId);
-    const activityBadgeClasses = isInterested
-      ? "bg-orange-50 text-orange-800 ring-orange-200"
-      : "bg-slate-100 text-slate-700 ring-slate-200";
-    return `
-      <article class="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_8px_24px_rgba(10,25,47,0.06)]">
-        <header class="flex flex-col gap-3 border-b border-slate-200 bg-slate-50/80 px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
-          <div class="min-w-0">
-            <h2 class="break-words text-lg font-bold tracking-tight text-[#0A192F]">${escapeHtmlAttr(lead.buyerName)}</h2>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <span class="inline-flex items-center rounded-full px-3 py-1 text-xs font-bold ring-1 ${activityBadgeClasses}">${activityLabel}</span>
-              ${showStatus ? `<span class="inline-flex items-center rounded-full bg-white px-3 py-1 text-xs font-semibold text-slate-600 ring-1 ring-slate-200">${escapeHtmlAttr(statusLabel)}</span>` : ""}
-            </div>
-          </div>
-          <div class="shrink-0 sm:text-right">
-            <p class="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400">Submitted</p>
-            <time class="mt-1 block text-sm font-medium text-slate-600" datetime="${escapeHtmlAttr(lead.createdAt || "")}">${escapeHtmlAttr(dateLabel)}</time>
-          </div>
-        </header>
+  if(controls){
+    controls.__privateSellerLeadRecords = leads;
 
-        <div class="grid min-w-0 gap-4 p-4 sm:p-5 lg:grid-cols-[minmax(0,1fr)_220px]">
-          <div class="min-w-0 space-y-4">
-            <section class="rounded-xl border border-slate-200 bg-slate-50 p-4">
-              <p class="text-[11px] font-bold uppercase tracking-[0.12em] text-slate-400">Vehicle</p>
-              <div class="mt-1 flex flex-col gap-1 sm:flex-row sm:items-baseline sm:justify-between">
-                <h3 class="break-words font-semibold text-[#0A192F]">${escapeHtmlAttr(lead.vehicleTitle)}</h3>
-                ${priceLabel ? `<span class="shrink-0 text-sm font-bold text-[#0A192F]">${priceLabel}</span>` : ""}
-              </div>
-            </section>
+    const renderPrivateSellerLeadCards = () => {
+      const allLeads = controls.__privateSellerLeadRecords || [];
+      const activeFilter = controls.dataset.filter || "all";
+      const query = String(searchInput?.value || "").trim().toLowerCase();
+      controls.querySelectorAll("[data-private-lead-filter]").forEach(button => {
+        const active = button.dataset.privateLeadFilter === activeFilter;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", active ? "true" : "false");
+      });
 
-            <div class="grid min-w-0 gap-4 md:grid-cols-2">
-              <section class="min-w-0">
-                <h3 class="text-sm font-bold text-[#0A192F]">Buyer contact</h3>
-                <div class="mt-2 space-y-2 text-sm">
-                  ${lead.email ? `<a class="block break-all text-[#005BBF] underline underline-offset-2" href="mailto:${escapeHtmlAttr(lead.email)}">${escapeHtmlAttr(lead.email)}</a>` : `<p class="text-slate-400">Email unavailable</p>`}
-                  ${lead.phone ? `<a class="block break-words text-[#005BBF] underline underline-offset-2" href="tel:${escapeHtmlAttr(lead.phone)}">${escapeHtmlAttr(lead.phone)}</a>` : `<p class="text-slate-400">Phone unavailable</p>`}
-                </div>
-              </section>
-              <section class="min-w-0">
-                <h3 class="text-sm font-bold text-[#0A192F]">Message</h3>
-                <p class="mt-2 whitespace-pre-wrap break-words rounded-xl border border-slate-200 bg-white p-3 text-sm leading-relaxed text-slate-600">${lead.message ? escapeHtmlAttr(lead.message) : "No message provided."}</p>
-              </section>
-            </div>
-          </div>
+      const visibleLeads = allLeads.filter(lead => {
+        const activityLabel = lead.type === "Express Interest" ? "Interested" : "Enquiry";
+        if(activeFilter !== "all" && activityLabel !== activeFilter) return false;
+        const searchable = [lead.buyerName, lead.email, lead.phone, lead.vehicleTitle, lead.message]
+          .filter(Boolean).join(" ").toLowerCase();
+        return !query || searchable.includes(query);
+      });
 
-          <aside class="flex flex-col justify-end border-t border-slate-100 pt-4 lg:border-l lg:border-t-0 lg:pl-4 lg:pt-0">
-            ${canReply
-              ? `<button type="button" class="dashboard-primary-btn w-full justify-center" data-private-lead-id="${escapeHtmlAttr(lead.id)}">Reply in Messages</button>`
-              : `<button type="button" class="dashboard-primary-btn w-full justify-center opacity-60" disabled title="A usable enquiry, buyer, and vehicle link are required">Conversation unavailable</button><p class="mt-2 text-xs leading-relaxed text-slate-500">This historical record has no usable enquiry ID or conversation link.</p>`}
-          </aside>
-        </div>
-      </article>
-    `;
-  }).join("");
-
-  list.querySelectorAll("[data-private-lead-id]").forEach(button => {
-    button.addEventListener("click", async () => {
-      const originalText = button.textContent;
-      button.disabled = true;
-      button.textContent = "Opening conversation…";
-      try{
-        const result = await resolveLeadConversation(button.dataset.privateLeadId);
-        if(result?.error || !result?.success || !result.user_id || !result.vehicle_id){
-          console.error("Private seller lead conversation resolution failed:", result?.error || "invalid result");
-          toast("This lead’s conversation could not be opened. Please try again.");
-          return;
-        }
-        sessionStorage.setItem("crmConversationLead", JSON.stringify({
-          user_id:result.user_id,
-          other_user_id:result.user_id,
-          vehicle_id:result.vehicle_id
-        }));
-        navigate("/messages");
-      }catch(error){
-        console.error("Private seller lead conversation failed:", error);
-        toast("This lead’s conversation could not be opened. Please try again.");
-      }finally{
-        if(button.isConnected){
-          button.disabled = false;
-          button.textContent = originalText;
-        }
+      if(!allLeads.length){
+        list.innerHTML = `<div class="private-leads-empty"><span class="private-leads-empty-mark" aria-hidden="true">＋</span><h2>No leads yet</h2><p>Buyer enquiries and vehicle interest will appear here.</p></div>`;
+        return;
       }
-    });
-  });
+      if(!visibleLeads.length){
+        list.innerHTML = `<div class="private-leads-empty"><h2>No matching leads</h2><p>Try another filter or search term.</p><button type="button" class="private-leads-clear">Clear filters</button></div>`;
+        list.querySelector(".private-leads-clear")?.addEventListener("click", ()=>{
+          controls.dataset.filter = "all";
+          if(searchInput) searchInput.value = "";
+          renderPrivateSellerLeadCards();
+        });
+        return;
+      }
+
+      list.innerHTML = visibleLeads.map(lead => {
+        const activityLabel = lead.type === "Express Interest" ? "Interested" : "Enquiry";
+        const isInterested = activityLabel === "Interested";
+        const statusLabel = String(lead.status || "").trim();
+        const showStatus = statusLabel && !(isInterested && statusLabel.toLowerCase() === "interested");
+        const date = lead.createdAt ? new Date(lead.createdAt) : null;
+        const dateLabel = date && !Number.isNaN(date.getTime())
+          ? formatSATime(lead.createdAt)
+          : "Date unavailable";
+        const priceNumber = Number(lead.vehiclePrice);
+        const priceLabel = Number.isFinite(priceNumber) && priceNumber > 0
+          ? `R ${priceNumber.toLocaleString("en-ZA")}`
+          : "";
+        const canReply = !!(lead.id && lead.buyerId && lead.vehicleId);
+        const buyerName = String(lead.buyerName || "Buyer");
+        const buyerInitials = buyerName.split(/\s+/).filter(Boolean).slice(0, 2)
+          .map(part => part.charAt(0).toUpperCase()).join("") || "B";
+        const message = String(lead.message || "").trim();
+        const longMessage = message.length > 72;
+        return `
+          <article class="private-lead-card">
+            <header class="private-lead-card-header">
+              <div class="private-lead-buyer">
+                <span class="private-lead-avatar" aria-hidden="true">${escapeHtmlAttr(buyerInitials)}</span>
+                <div class="private-lead-buyer-copy">
+                  <h2>${escapeHtmlAttr(buyerName)}</h2>
+                  <div class="private-lead-contact">
+                    ${lead.email ? `<a href="mailto:${escapeHtmlAttr(lead.email)}">${escapeHtmlAttr(lead.email)}</a>` : `<span>Email unavailable</span>`}
+                    ${lead.phone ? `<a href="tel:${escapeHtmlAttr(lead.phone)}">${escapeHtmlAttr(lead.phone)}</a>` : `<span>Phone unavailable</span>`}
+                  </div>
+                </div>
+              </div>
+              <div class="private-lead-activity">
+                <span class="private-lead-type ${isInterested ? "is-interested" : "is-enquiry"}">${activityLabel}</span>
+                ${showStatus ? `<span class="private-lead-status">${escapeHtmlAttr(statusLabel)}</span>` : ""}
+                <time datetime="${escapeHtmlAttr(lead.createdAt || "")}">${escapeHtmlAttr(dateLabel)}</time>
+              </div>
+            </header>
+
+            <div class="private-lead-card-body">
+              <section class="private-lead-vehicle" aria-label="Associated vehicle">
+                <span class="private-lead-vehicle-image">
+                  <span class="private-lead-image-fallback" aria-hidden="true">Vehicle</span>
+                  ${lead.vehicleImage ? `<img src="${escapeHtmlAttr(lead.vehicleImage)}" alt="" loading="lazy" onerror="this.remove()">` : ""}
+                </span>
+                <span class="private-lead-vehicle-copy">
+                  <span class="private-lead-overline">Vehicle</span>
+                  <strong>${escapeHtmlAttr(lead.vehicleTitle || "Vehicle details unavailable")}</strong>
+                  ${priceLabel ? `<span class="private-lead-price">${priceLabel}</span>` : ""}
+                </span>
+              </section>
+
+              <section class="private-lead-message" aria-label="Enquiry details">
+                <span class="private-lead-overline">Message</span>
+                ${message
+                  ? `<p class="private-lead-message-preview">${escapeHtmlAttr(message)}</p>${longMessage ? `<details><summary>Read full message</summary><p>${escapeHtmlAttr(message)}</p></details>` : ""}`
+                  : `<p class="private-lead-message-preview is-empty">No message provided.</p>`}
+              </section>
+
+              <aside class="private-lead-action">
+                ${canReply
+                  ? `<button type="button" class="private-lead-reply" data-private-lead-id="${escapeHtmlAttr(lead.id)}">Reply in Messages</button>`
+                  : `<button type="button" class="private-lead-reply is-disabled" disabled title="A usable enquiry, buyer, and vehicle link are required">Conversation unavailable</button><p>This historical record has no usable enquiry ID or conversation link.</p>`}
+              </aside>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      list.querySelectorAll("[data-private-lead-id]").forEach(button => {
+        button.addEventListener("click", async () => {
+          const originalText = button.textContent;
+          button.disabled = true;
+          button.textContent = "Opening conversation…";
+          try{
+            const result = await resolveLeadConversation(button.dataset.privateLeadId);
+            if(result?.error || !result?.success || !result.user_id || !result.vehicle_id){
+              console.error("Private seller lead conversation resolution failed:", result?.error || "invalid result");
+              toast("This lead’s conversation could not be opened. Please try again.");
+              return;
+            }
+            sessionStorage.setItem("crmConversationLead", JSON.stringify({
+              user_id:result.user_id,
+              other_user_id:result.user_id,
+              vehicle_id:result.vehicle_id
+            }));
+            navigate("/messages");
+          }catch(error){
+            console.error("Private seller lead conversation failed:", error);
+            toast("This lead’s conversation could not be opened. Please try again.");
+          }finally{
+            if(button.isConnected){
+              button.disabled = false;
+              button.textContent = originalText;
+            }
+          }
+        });
+      });
+    };
+
+    if(!controls.dataset.bound){
+      controls.dataset.bound = "true";
+      controls.addEventListener("click", event => {
+        const button = event.target.closest("[data-private-lead-filter]");
+        if(!button || !controls.contains(button)) return;
+        controls.dataset.filter = button.dataset.privateLeadFilter;
+        renderPrivateSellerLeadCards();
+      });
+      searchInput?.addEventListener("input", renderPrivateSellerLeadCards);
+    }
+    renderPrivateSellerLeadCards();
+  }
+
 }catch(error){
   console.error("Private Seller Leads failed to load:", error);
   if(document.body.contains(list)){
     list.innerHTML = `<div role="alert" class="rounded-2xl border border-red-200 bg-red-50 p-5 text-sm text-red-700">Your leads couldn’t be loaded. Check your connection and try again.<button type="button" class="mt-3 block rounded-xl bg-white px-4 py-2 font-semibold text-slate-700 shadow-sm" onclick="loadPrivateSellerLeads()">Try again</button></div>`;
   }
+}finally{
+  if(refreshButton?.isConnected){
+    refreshButton.disabled = false;
+    refreshButton.removeAttribute("aria-busy");
+    refreshButton.innerHTML = `<span class="private-leads-refresh-icon" aria-hidden="true">&#8635;</span><span>${refreshLabel}</span>`;
+  }
+  if(list.isConnected) list.removeAttribute("aria-busy");
 }
 };
 

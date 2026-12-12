@@ -1814,7 +1814,7 @@ export async function createFinanceApplication({
 🔥 MESSAGING HELPERS
 ========================================= */
 
-export async function getInboxConversations(){
+export async function getInboxConversations({throwOnError=false}={}){
 
 const user =
 await getAuthUser();
@@ -1840,6 +1840,10 @@ console.error(
 "Inbox fetch failed:",
 error
 );
+
+if(throwOnError){
+  throw error;
+}
 
 return [];
 
@@ -1959,10 +1963,41 @@ grouped[key].unread++;
 });
 
 /* =====================================
+LOAD PARTICIPANT PROFILES
+===================================== */
+
+const conversationList = Object.values(grouped);
+const participantIds = [...new Set(conversationList
+  .map(conversation => conversation.otherUser)
+  .filter(Boolean)
+  .map(String))];
+let profileMap = {};
+
+if(participantIds.length){
+  try{
+    const { data:profiles, error:profileError } = await supabase
+      .from("profiles")
+      .select("id,name,surname,dealership_name,account_type,avatar_url")
+      .in("id", participantIds);
+    if(profileError){
+      console.warn("Inbox participant profiles could not be loaded:", profileError);
+    }else{
+      profileMap = Object.fromEntries((profiles || []).map(profile => [String(profile.id), profile]));
+    }
+  }catch(profileError){
+    console.warn("Inbox participant profiles could not be loaded:", profileError);
+  }
+}
+
+/* =====================================
 SORT
 ===================================== */
 
-return Object.values(grouped)
+return conversationList
+.map(conversation => ({
+  ...conversation,
+  otherProfile:profileMap[String(conversation.otherUser)] || null
+}))
 .sort((a,b)=>{
 
 const aDate =
@@ -1987,7 +2022,8 @@ GET CONVERSATION THREAD
 export async function getConversationThread({
 
 vehicleId,
-otherUserId
+otherUserId,
+throwOnError=false
 
 }){
 
@@ -2013,6 +2049,10 @@ console.error(
 "Thread fetch failed:",
 error
 );
+
+if(throwOnError){
+  throw error;
+}
 
 return [];
 
@@ -2185,6 +2225,7 @@ await supabase
 .from("enquiries")
 .select("id,user_id,seller_id,vehicle_id,message,phone")
 .eq("id", leadId)
+.eq("seller_id", user.id)
 .maybeSingle();
 
 if(leadError){
@@ -2198,13 +2239,35 @@ return { error:"LEAD_LOOKUP_FAILED" };
 
 }
 
-if(!lead || !lead.user_id || !lead.vehicle_id){
+if(!lead || !lead.user_id || !lead.seller_id || !lead.vehicle_id){
 return { error:"LEAD_NOT_FOUND" };
 }
 
 const buyerId = lead.user_id;
-const dealerId = lead.seller_id || user.id;
+const dealerId = lead.seller_id;
 const vehicleId = lead.vehicle_id;
+
+if(String(dealerId) !== String(user.id)){
+return { error:"LEAD_NOT_OWNED" };
+}
+
+/* Verify that this vehicle is also owned by the authenticated seller. */
+const { data:ownedVehicle, error:vehicleError } =
+await supabase
+.from("vehicles")
+.select("id,seller_id")
+.eq("id", vehicleId)
+.eq("seller_id", user.id)
+.maybeSingle();
+
+if(vehicleError){
+console.error("Lead vehicle ownership lookup failed:", vehicleError);
+return { error:"VEHICLE_LOOKUP_FAILED" };
+}
+
+if(!ownedVehicle || String(ownedVehicle.seller_id) !== String(user.id)){
+return { error:"VEHICLE_NOT_OWNED" };
+}
 
 /* =====================================
 CHECK EXISTING MESSAGE PAIR
@@ -2215,16 +2278,32 @@ this pair/vehicle, resolve only — no
 inserts, no duplicates.
 ===================================== */
 
-const { data:existingMessage } =
-await supabase
-.from("messages")
-.select("id,conversation_id")
-.eq("vehicle_id", vehicleId)
-.or(
-`sender_id.eq.${buyerId},receiver_id.eq.${dealerId}`
-)
-.limit(1)
-.maybeSingle();
+const [buyerToSellerResult, sellerToBuyerResult] = await Promise.all([
+  supabase
+    .from("messages")
+    .select("id,conversation_id")
+    .eq("vehicle_id", vehicleId)
+    .eq("sender_id", buyerId)
+    .eq("receiver_id", dealerId)
+    .limit(1)
+    .maybeSingle(),
+  supabase
+    .from("messages")
+    .select("id,conversation_id")
+    .eq("vehicle_id", vehicleId)
+    .eq("sender_id", dealerId)
+    .eq("receiver_id", buyerId)
+    .limit(1)
+    .maybeSingle()
+]);
+
+const messageLookupError = buyerToSellerResult.error || sellerToBuyerResult.error;
+if(messageLookupError){
+console.error("Lead conversation message lookup failed:", messageLookupError);
+return { error:"MESSAGE_LOOKUP_FAILED" };
+}
+
+const existingMessage = buyerToSellerResult.data || sellerToBuyerResult.data;
 
 if(existingMessage){
 return {
@@ -2245,7 +2324,7 @@ CREATE / GET CONVERSATION
 
 let conversationId = null;
 
-const { data:existingConversation } =
+const { data:existingConversation, error:existingConversationError } =
 await supabase
 .from("conversations")
 .select("id")
@@ -2253,6 +2332,11 @@ await supabase
 .eq("seller_id", dealerId)
 .eq("vehicle_id", vehicleId)
 .maybeSingle();
+
+if(existingConversationError){
+console.error("Lead conversation lookup failed:", existingConversationError);
+return { error:"CONVERSATION_LOOKUP_FAILED" };
+}
 
 if(existingConversation){
 
@@ -2273,6 +2357,24 @@ vehicle_id:vehicleId
 
 if(conversationError){
 
+/* Recover a concurrent creation when the canonical tuple is unique. */
+if(String(conversationError.code || "") === "23505"){
+  const { data:recoveredConversation, error:recoveryError } = await supabase
+    .from("conversations")
+    .select("id")
+    .eq("buyer_id", buyerId)
+    .eq("seller_id", dealerId)
+    .eq("vehicle_id", vehicleId)
+    .maybeSingle();
+
+  if(!recoveryError && recoveredConversation){
+    conversationId = recoveredConversation.id;
+  }else{
+    console.error("Conversation creation conflict could not be recovered:", recoveryError || conversationError);
+    return { error:"CONVERSATION_CREATE_FAILED" };
+  }
+}else{
+
 console.error(
 "Conversation creation failed:",
 conversationError
@@ -2282,8 +2384,50 @@ return { error:"CONVERSATION_CREATE_FAILED" };
 
 }
 
-conversationId = newConversation.id;
+}
 
+if(newConversation?.id){
+conversationId = newConversation.id;
+}
+
+}
+
+/* Recheck exact participants before seeding, including after conflict recovery. */
+const [latestBuyerToSeller, latestSellerToBuyer] = await Promise.all([
+  supabase
+    .from("messages")
+    .select("id,conversation_id")
+    .eq("vehicle_id", vehicleId)
+    .eq("sender_id", buyerId)
+    .eq("receiver_id", dealerId)
+    .limit(1)
+    .maybeSingle(),
+  supabase
+    .from("messages")
+    .select("id,conversation_id")
+    .eq("vehicle_id", vehicleId)
+    .eq("sender_id", dealerId)
+    .eq("receiver_id", buyerId)
+    .limit(1)
+    .maybeSingle()
+]);
+
+const latestMessageLookupError = latestBuyerToSeller.error || latestSellerToBuyer.error;
+if(latestMessageLookupError){
+console.error("Lead conversation recheck failed:", latestMessageLookupError);
+return { error:"MESSAGE_LOOKUP_FAILED" };
+}
+
+const latestMatchingMessage = latestBuyerToSeller.data || latestSellerToBuyer.data;
+if(latestMatchingMessage){
+return {
+success:true,
+created:false,
+conversationId:latestMatchingMessage.conversation_id || conversationId,
+vehicle_id:vehicleId,
+user_id:buyerId,
+seller_id:dealerId
+};
 }
 
 /* =====================================

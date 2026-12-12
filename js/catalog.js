@@ -152,6 +152,7 @@ error
 
 .select(`
 
+id,
 make,
 model,
 variant,
@@ -566,6 +567,47 @@ array.indexOf(value)===index
 
 );
 
+}
+
+/* Category is a form-level taxonomy, while HUFA vehicle_type and
+commercial_category/body_style describe a mixed set of source labels.
+Resolve only from the explicit commercial flag plus the linked legacy
+variant category. Return null when the two sources conflict or neither
+provides a supported answer so the form can require seller confirmation. */
+export function resolveHufaVehicleCategory(hufaRow, legacyVariantCategory){
+const supported = new Set([
+  "Passenger Vehicle",
+  "Commercial Vehicle",
+  "Motorcycle",
+  "Quad Bike",
+  "ATV",
+  "Side-by-Side"
+]);
+const legacy = String(legacyVariantCategory ?? "").trim();
+const legacyCategory = legacy === "Light Commercial Vehicle"
+  ? "Commercial Vehicle"
+  : legacy;
+const flag = hufaRow?.commercial_vehicle;
+
+if(flag === true){
+  if(!legacy){ return "Commercial Vehicle"; }
+  return legacyCategory === "Commercial Vehicle" ? "Commercial Vehicle" : null;
+}
+
+if(flag === false){
+  if(!legacy || legacyCategory === "Commercial Vehicle" || !supported.has(legacyCategory)) return null;
+  return legacyCategory;
+}
+
+return supported.has(legacyCategory) ? legacyCategory : null;
+}
+
+/* Synchronous lookup is safe after the upload form's initial fillMakes()
+has loaded the same legacy variant cache. */
+export function getVariantCategoryById(variantId){
+if(variantId === null || variantId === undefined || variantId === ""){ return null; }
+const wanted = String(variantId);
+return cache.variants.find((item)=>String(item.id) === wanted)?.vehicle_category ?? null;
 }
 
 export async function getCategory(category){
